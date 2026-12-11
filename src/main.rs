@@ -49,7 +49,7 @@ async fn main() {
         }
         clear_background(Color::from_rgba(137,191,232,255));
         let eye=player.eye();
-        set_camera(&Camera3D{position:eye,target:eye+player.direction(),up:Vec3::Y,fovy:72.,..Default::default()});
+        set_camera(&Camera3D{position:eye,target:eye+player.direction(),up:Vec3::Y,fovy:72.0_f32.to_radians(),z_far:180.,..Default::default()});
         meshes.draw();
         if let Some(hit)=raycast(&world,eye,player.direction(),6.) {
             draw_cube_wires(hit.block.as_vec3()+Vec3::splat(0.5),Vec3::splat(1.006),BLACK);
