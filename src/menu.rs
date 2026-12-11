@@ -7,7 +7,7 @@ pub fn button(x:f32,y:f32,w:f32,h:f32,label:&str,enabled:bool)->bool {
     let (mx,my)=mouse_position();let hover=Rect::new(x,y,w,h).contains(vec2(mx,my));
     let c=if !enabled{Color::new(0.12,0.16,0.18,1.)}else if hover{Color::new(0.26,0.49,0.30,1.)}else{Color::new(0.15,0.28,0.19,1.)};
     draw_rectangle(x,y,w,h,c);draw_rectangle_lines(x,y,w,h,1.,Color::new(0.39,0.57,0.40,1.));
-    let t=measure_text(label,None,20,1.);draw_text(label,x+(w-t.width)/2.,y+(h+t.height)/2.-2.,20,if enabled{WHITE}else{GRAY});
+    let t=measure_text(label,None,20,1.);draw_text(label,x+(w-t.width)/2.,y+(h+t.height)/2.-2.,20.0,if enabled{WHITE}else{GRAY});
     enabled&&hover&&is_mouse_button_pressed(MouseButton::Left)
 }
 fn field(x:f32,y:f32,w:f32,label:&str,value:&mut String,focused:bool,max:usize)->bool{
@@ -19,7 +19,7 @@ fn field(x:f32,y:f32,w:f32,label:&str,value:&mut String,focused:bool,max:usize)-
         while let Some(c)=get_char_pressed(){if !c.is_control()&&value.chars().count()<max{value.push(c);}}
     }
     let mut shown=value.clone();while measure_text(&shown,None,21,1.).width>w-18.&&!shown.is_empty(){shown.remove(0);}
-    draw_text(&shown,x+9.,y+26.,21,WHITE);
+    draw_text(&shown,x+9.,y+26.,21.0,WHITE);
     let (mx,my)=mouse_position();
     Rect::new(x,y,w,38.).contains(vec2(mx,my))&&is_mouse_button_pressed(MouseButton::Left)
 }
@@ -62,7 +62,7 @@ impl Menu{
                 let chosen=self.selected==Some(i);
                 draw_rectangle(x,yy,pw,43.,if chosen{Color::new(0.23,0.38,0.26,1.)}else{Color::new(0.10,0.15,0.18,1.)});
                 let mut title=e.name.clone();while measure_text(&title,None,21,1.).width>pw-22.&&!title.is_empty(){title.pop();}
-                draw_text(&title,x+10.,yy+20.,21,WHITE);
+                draw_text(&title,x+10.,yy+20.,21.0,WHITE);
                 let subtitle=e.seed.map(|n|format!("{} | Seed {}",e.mode.label(),n)).unwrap_or("Invalid or unsupported save".into());
                 draw_text(&subtitle,x+10.,yy+36.,15.,LIGHTGRAY);
                 let (mx,my)=mouse_position();
