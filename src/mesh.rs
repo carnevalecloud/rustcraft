@@ -1,6 +1,7 @@
 use macroquad::{models::{Mesh,Vertex},prelude::*};
-use crate::world::{Block,World,CHUNK,HEIGHT,hash,ChunkKey,StreamChanges,neighbors};
+use crate::world::{Block,World,CHUNK,HEIGHT,hash,ChunkKey,StreamChanges};
 use std::collections::{HashMap,HashSet};
+use crate::visual::Atlas;
 
 // Counterclockwise when viewed from outside each cube.
 const FACES: [([i32;3],[[f32;3];4],f32);6]=[
@@ -14,19 +15,33 @@ const FACES: [([i32;3],[[f32;3];4],f32);6]=[
 
 // Stay under Macroquad's default 5000-index draw-call capacity.
 const MAX_FACES: usize=750;
-fn empty_mesh()->Mesh { Mesh{vertices:Vec::new(),indices:Vec::new(),texture:None} }
+fn empty_mesh(texture:&Texture2D)->Mesh { Mesh{vertices:Vec::new(),indices:Vec::new(),texture:Some(texture.clone())} }
+fn adjacent((x,z):ChunkKey)->impl Iterator<Item=ChunkKey> {
+    (-1..=1).flat_map(move |dz|(-1..=1).map(move |dx|(x+dx,z+dz)))
+}
+fn ao(w:&World,p:IVec3,n:IVec3,v:[f32;3])->u8 {
+    let mut tangent=[IVec3::ZERO;2];let mut i=0;
+    for axis in 0..3 {
+        if n[axis]==0 {tangent[i][axis]=if v[axis]<0.5 {-1}else{1};i+=1;}
+    }
+    let q=p+n;
+    let a=w.get(q+tangent[0])!=Block::Air;
+    let b=w.get(q+tangent[1])!=Block::Air;
+    let c=w.get(q+tangent[0]+tangent[1])!=Block::Air;
+    if a&&b {3}else{a as u8+b as u8+c as u8}
+}
 
-pub struct ChunkMeshes { chunks: HashMap<ChunkKey,Vec<Mesh>> }
+pub struct ChunkMeshes { chunks: HashMap<ChunkKey,Vec<Mesh>>, pub atlas:Atlas }
 impl ChunkMeshes {
     pub fn new(w:&World)->Self {
-        let mut s=Self { chunks:HashMap::new() };
+        let mut s=Self { chunks:HashMap::new(),atlas:Atlas::new() };
         for (x,z) in w.keys() {s.rebuild(w,x,z);}
         s
     }
     fn rebuild(&mut self,w:&World,cx:i32,cz:i32) {
         if !w.loaded((cx,cz)) { self.chunks.remove(&(cx,cz)); return; }
         let mut result=Vec::new();
-        let mut mesh=empty_mesh();
+        let mut mesh=empty_mesh(&self.atlas.texture);
         for z in cz*CHUNK..(cz+1)*CHUNK {
             for x in cx*CHUNK..(cx+1)*CHUNK {
                 for y in 0..HEIGHT {
@@ -36,17 +51,22 @@ impl ChunkMeshes {
                         if y==0 && f==3 { continue; }
                         if w.get(p+ivec3(n[0],n[1],n[2]))!=Block::Air { continue; }
                         if mesh.indices.len()>=MAX_FACES*6 {
-                            result.push(std::mem::replace(&mut mesh,empty_mesh()));
+                            result.push(std::mem::replace(&mut mesh,empty_mesh(&self.atlas.texture)));
                         }
                         let base=mesh.vertices.len() as u16;
-                        let c=block.color(f);
-                        let variance=0.91+0.13*(hash(x+y*131,z,f as u32)%101) as f32/100.0;
-                        let s=*shade*variance;
-                        let c=Color::new((c.r*s).min(1.),(c.g*s).min(1.),(c.b*s).min(1.),1.);
-                        for v in corners {
-                            mesh.vertices.push(Vertex::new(x as f32+v[0],y as f32+v[1],z as f32+v[2],0.,0.,c));
+                        let variance=0.94+0.06*(hash(x.wrapping_add(y*131),z,f as u32)%101) as f32/100.0;
+                        let mut occ=[0u8;4];
+                        for (i,v) in corners.iter().enumerate() {
+                            occ[i]=ao(w,p,ivec3(n[0],n[1],n[2]),*v);
+                            let s=*shade*variance*(1.-0.15*occ[i] as f32);
+                            let uv=Atlas::uv(block,f,i);
+                            mesh.vertices.push(Vertex::new(x as f32+v[0],y as f32+v[1],z as f32+v[2],uv.x,uv.y,Color::new(s,s,s,1.)));
                         }
-                        mesh.indices.extend_from_slice(&[base,base+1,base+2,base,base+2,base+3]);
+                        if occ[0]+occ[2]>occ[1]+occ[3] {
+                            mesh.indices.extend_from_slice(&[base,base+1,base+3,base+1,base+2,base+3]);
+                        }else{
+                            mesh.indices.extend_from_slice(&[base,base+1,base+2,base,base+2,base+3]);
+                        }
                     }
                 }
             }
@@ -56,21 +76,22 @@ impl ChunkMeshes {
     }
     pub fn changed(&mut self,w:&World,p:IVec3) {
         let cx=p.x.div_euclid(CHUNK); let cz=p.z.div_euclid(CHUNK);
-        self.rebuild(w,cx,cz);
-        if p.x.rem_euclid(CHUNK)==0 { self.rebuild(w,cx-1,cz); }
-        if p.x.rem_euclid(CHUNK)==CHUNK-1 { self.rebuild(w,cx+1,cz); }
-        if p.z.rem_euclid(CHUNK)==0 { self.rebuild(w,cx,cz-1); }
-        if p.z.rem_euclid(CHUNK)==CHUNK-1 { self.rebuild(w,cx,cz+1); }
+        let lx=p.x.rem_euclid(CHUNK);let lz=p.z.rem_euclid(CHUNK);
+        let dx=if lx==0 {-1}else if lx==CHUNK-1 {1}else{0};
+        let dz=if lz==0 {-1}else if lz==CHUNK-1 {1}else{0};
+        for x in [0,dx].into_iter().collect::<HashSet<_>>() {
+            for z in [0,dz].into_iter().collect::<HashSet<_>>() {self.rebuild(w,cx+x,cz+z);}
+        }
     }
     pub fn sync(&mut self,w:&World,changes:StreamChanges) {
         let mut dirty=HashSet::new();
         for k in changes.removed {
             self.chunks.remove(&k);
-            dirty.extend(neighbors(k));
+            dirty.extend(adjacent(k));
         }
         for k in changes.added {
             dirty.insert(k);
-            dirty.extend(neighbors(k));
+            dirty.extend(adjacent(k));
         }
         for (x,z) in dirty {if w.loaded((x,z)){self.rebuild(w,x,z);}}
     }

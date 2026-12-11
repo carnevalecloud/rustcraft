@@ -1,0 +1,179 @@
+use macroquad::prelude::*;
+use macroquad::material::{load_material,gl_use_material,gl_use_default_material,Material,MaterialParams};
+use macroquad::miniquad::{Comparison,PipelineParams,ShaderSource,UniformDesc,UniformType};
+use crate::world::{Block,hash};
+
+const TILE:u32=16;
+const CELL:u32=18;
+const COLS:u32=4;
+const ROWS:u32=3;
+const WIDTH:u32=COLS*CELL;
+const HEIGHT:u32=ROWS*CELL;
+
+pub fn tile(block:Block,face:usize)->u32 {
+    match block {
+        Block::Air|Block::Dirt=>0,
+        Block::Grass if face==2=>1,
+        Block::Grass if face==3=>0,
+        Block::Grass=>2,
+        Block::Stone=>3,
+        Block::Log if face==2||face==3=>5,
+        Block::Log=>4,
+        Block::Leaves=>6,
+        Block::Planks=>7,
+        Block::Sand=>8,
+        Block::Snow=>9,
+    }
+}
+fn pixel(id:u32,x:u32,y:u32)->[u8;4] {
+    let n=hash(x as i32,y as i32,id.wrapping_mul(9173)+123);
+    let grain=(n%23) as i32-11;
+    let dirt=(126,88,57);
+    let grass=(85,149,49);
+    let (r,g,b)=match id {
+        0=>dirt,
+        1=>grass,
+        2=>if y<3+(hash(x as i32,0,72)%3) {grass}else{dirt},
+        3=>{if n%13==0 {(99,104,106)} else {(137,141,143)}},
+        4=>{let k=(hash(x as i32,0,91)%38) as i32; (105+k,69+k/2,40+k/3)},
+        5=>{let d=(x as i32-7).abs().max((y as i32-7).abs());if d%3==0 {(139,101,60)}else{(185,143,85)}},
+        6=>{if n%7==0 {(36,86,37)}else if n%5==0 {(91,145,53)}else{(53,116,43)}},
+        7=>{if y%4==0 || (x+(y/4%2)*8)%16==0 {(111,75,43)}else{(185,141,85)}},
+        8=>(218,202,153),
+        9=>(232,241,246),
+        _=>(255,0,255)
+    };
+    let variation=if id==9 {grain/3}else{grain};
+    let c=|v:i32|(v+variation).clamp(0,255) as u8;
+    [c(r),c(g),c(b),255]
+}
+pub struct Atlas {pub texture:Texture2D}
+impl Atlas {
+    pub fn new()->Self {
+        let mut bytes=vec![0u8;(WIDTH*HEIGHT*4) as usize];
+        for id in 0..COLS*ROWS {
+            for y in 0..CELL {for x in 0..CELL {
+                // Duplicate edge pixels into a one-pixel gutter to avoid atlas bleeding.
+                let p=pixel(id,x.saturating_sub(1).min(TILE-1),y.saturating_sub(1).min(TILE-1));
+                let tx=(id%COLS)*CELL+x;let ty=(id/COLS)*CELL+y;
+                let i=((ty*WIDTH+tx)*4) as usize;
+                bytes[i..i+4].copy_from_slice(&p);
+            }}
+        }
+        let texture=Texture2D::from_rgba8(WIDTH as u16,HEIGHT as u16,&bytes);
+        texture.set_filter(FilterMode::Nearest);
+        Self{texture}
+    }
+    pub fn uv(block:Block,face:usize,corner:usize)->Vec2 {
+        let id=tile(block,face);
+        let x=(id%COLS)*CELL+1;let y=(id/COLS)*CELL+1;
+        let (u,v)=[(0.,1.),(1.,1.),(1.,0.),(0.,0.)][corner];
+        vec2((x as f32+0.5+u*15.)/WIDTH as f32,(y as f32+0.5+v*15.)/HEIGHT as f32)
+    }
+    pub fn icon(&self,block:Block,x:f32,y:f32,size:f32) {
+        let id=tile(block,2);
+        draw_texture_ex(&self.texture,x,y,WHITE,DrawTextureParams {
+            source:Some(Rect::new(((id%COLS)*CELL+1) as f32,((id/COLS)*CELL+1) as f32,16.,16.)),
+            dest_size:Some(vec2(size,size)),..Default::default()
+        });
+    }
+}
+
+const VERTEX:&str=r#"#version 100
+attribute vec3 position;
+attribute vec2 texcoord;
+attribute vec4 color0;
+uniform mat4 Model;
+uniform mat4 Projection;
+varying mediump vec2 uv;
+varying lowp vec4 color;
+varying mediump vec3 world_pos;
+void main() {
+    vec4 p=Model*vec4(position,1.0);
+    gl_Position=Projection*p;
+    world_pos=p.xyz;
+    uv=texcoord;
+    color=color0/255.0;
+}
+"#;
+const FRAGMENT:&str=r#"#version 100
+precision mediump float;
+varying mediump vec2 uv;
+varying lowp vec4 color;
+varying mediump vec3 world_pos;
+uniform sampler2D Texture;
+uniform vec3 Eye;
+uniform vec3 FogColor;
+uniform vec3 LightColor;
+void main() {
+    vec3 c=texture2D(Texture,uv).rgb*color.rgb*LightColor;
+    float d=length(world_pos-Eye);
+    float fog=smoothstep(25.0,53.0,d);
+    gl_FragColor=vec4(mix(c,FogColor,fog),1.0);
+}
+"#;
+pub struct Atmosphere { material:Option<Material>, pub time:f32 }
+impl Atmosphere {
+    pub fn new()->Self {
+        let material=load_material(ShaderSource::Glsl{vertex:VERTEX,fragment:FRAGMENT},MaterialParams{
+            pipeline_params:PipelineParams{depth_write:true,depth_test:Comparison::LessOrEqual,..Default::default()},
+            uniforms:vec![UniformDesc::new("Eye",UniformType::Float3),UniformDesc::new("FogColor",UniformType::Float3),UniformDesc::new("LightColor",UniformType::Float3)],
+            ..Default::default()
+        }).map_err(|e|eprintln!("Terrain shader unavailable: {:?}",e)).ok();
+        Self{material,time:0.27}
+    }
+    pub fn advance(&mut self,dt:f32){self.time=(self.time+dt/720.).rem_euclid(1.);}
+    pub fn angle(&self)->f32{(self.time-0.25)*std::f32::consts::TAU}
+    pub fn daylight(&self)->f32 {
+        ((self.angle().cos()+0.10)/0.45).clamp(0.,1.)
+    }
+    pub fn sky(&self)->Color {
+        let day=self.daylight();let twilight=(1.-self.angle().cos().abs()*4.).clamp(0.,1.);
+        Color::new(0.035+day*0.48+twilight*0.27,0.055+day*0.68+twilight*0.08,0.12+day*0.79-twilight*0.04,1.)
+    }
+    pub fn label(&self)->String {
+        let minutes=((self.time*1440.+360.) as u32)%1440;
+        format!("{:02}:{:02}",minutes/60,minutes%60)
+    }
+    pub fn begin(&self,eye:Vec3) {
+        if let Some(m)=&self.material {
+            let sky=self.sky();let day=self.daylight();
+            m.set_uniform("Eye",eye);
+            m.set_uniform("FogColor",vec3(sky.r,sky.g,sky.b));
+            m.set_uniform("LightColor",vec3(0.25+day*0.75,0.31+day*0.69,0.49+day*0.51));
+            gl_use_material(m);
+        }
+    }
+    pub fn end(&self){gl_use_default_material();}
+    pub fn celestial(&self,eye:Vec3) {
+        let a=self.angle();
+        let dir=vec3(a.sin(),a.cos(),-0.30).normalize();
+        if dir.y>0. {draw_cube(eye+dir*110.,Vec3::splat(7.),None,Color::new(1.,0.92,0.65,1.));}
+        else {draw_cube(eye-dir*110.,Vec3::splat(5.),None,Color::new(0.76,0.84,0.97,1.));}
+        if self.daylight()<0.4 {
+            for i in 0..140 {
+                let az=hash(i,17,19) as f32/u32::MAX as f32*std::f32::consts::TAU;
+                let y=0.05+0.95*hash(i,21,20) as f32/u32::MAX as f32;
+                let r=(1.-y*y).sqrt();
+                let p=eye+vec3(az.cos()*r,y,az.sin()*r)*135.;
+                let v=0.65+0.3*(hash(i,9,23)%10) as f32/10.;
+                draw_cube(p,Vec3::splat(0.30),None,Color::new(v,v,v,1.));
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test] fn atlas_coordinates_stay_in_bounds(){
+        for b in crate::world::HOTBAR {for face in 0..6 {for corner in 0..4 {
+            let p=Atlas::uv(b,face,corner);
+            assert!(p.x>0.&&p.x<1.&&p.y>0.&&p.y<1.);
+        }}}
+    }
+    #[test] fn grass_uses_distinct_faces(){
+        assert_ne!(tile(Block::Grass,0),tile(Block::Grass,2));
+        assert_eq!(tile(Block::Grass,3),tile(Block::Dirt,2));
+    }
+}

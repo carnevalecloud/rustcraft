@@ -2,6 +2,8 @@ use macroquad::prelude::*;
 mod world;
 mod mesh;
 mod player;
+mod visual;
+use visual::{Atlas,Atmosphere};
 use world::{World,Block,HOTBAR,raycast,chunk_key};
 use mesh::ChunkMeshes;
 use player::Player;
@@ -19,6 +21,7 @@ async fn main() {
     let mut meshes=ChunkMeshes::new(&world);
     let mut player=Player::new(&world);
     let mut selected=0usize;
+    let mut atmosphere=Atmosphere::new();
     let mut active=false;
     let keys=[KeyCode::Key1,KeyCode::Key2,KeyCode::Key3,KeyCode::Key4,KeyCode::Key5,KeyCode::Key6,KeyCode::Key7,KeyCode::Key8];
     loop {
@@ -30,6 +33,8 @@ async fn main() {
         }
         if active && !just_captured {
             player.look(mouse_delta_position());
+            atmosphere.advance(dt);
+            if is_key_pressed(KeyCode::T) {atmosphere.time=(atmosphere.time+0.125).rem_euclid(1.);}
             if is_key_pressed(KeyCode::R) {
                 world.ensure_near((0,0));player=Player::new(&world);
                 let _=world.stream((0,0));meshes=ChunkMeshes::new(&world);
@@ -53,20 +58,23 @@ async fn main() {
         let center=chunk_key(player.feet.x.floor() as i32,player.feet.z.floor() as i32);
         let changes=world.stream(center);
         meshes.sync(&world,changes);
-        clear_background(Color::from_rgba(137,191,232,255));
+        clear_background(atmosphere.sky());
         let eye=player.eye();
         set_camera(&Camera3D{position:eye,target:eye+player.direction(),up:Vec3::Y,fovy:72.0_f32.to_radians(),z_far:180.,..Default::default()});
+        atmosphere.celestial(eye);
+        atmosphere.begin(eye);
         meshes.draw();
+        atmosphere.end();
         if let Some(hit)=raycast(&world,eye,player.direction(),6.) {
             draw_cube_wires(hit.block.as_vec3()+Vec3::splat(0.5),Vec3::splat(1.006),BLACK);
         }
         set_default_camera();
-        hud(&player,selected,active,world.count());
+        hud(&player,selected,active,world.count(),&meshes.atlas,&atmosphere);
         next_frame().await;
     }
 }
 
-fn hud(p:&Player,selected:usize,active:bool,chunks:usize) {
+fn hud(p:&Player,selected:usize,active:bool,chunks:usize,atlas:&Atlas,atmosphere:&Atmosphere) {
     let w=screen_width(); let h=screen_height();
     let cx=w/2.; let cy=h/2.;
     draw_line(cx-7.,cy,cx+7.,cy,3.,BLACK); draw_line(cx,cy-7.,cx,cy+7.,3.,BLACK);
@@ -74,7 +82,7 @@ fn hud(p:&Player,selected:usize,active:bool,chunks:usize) {
     draw_rectangle(12.,12.,330.,77.,Color::new(0.,0.,0.,0.57));
     draw_text("RUSTCRAFT  /  CREATIVE",22.,34.,21.,WHITE);
     draw_text(&format!("XYZ {:.1} {:.1} {:.1} | {} FPS",p.feet.x,p.feet.y,p.feet.z,get_fps()),22.,55.,17.,WHITE);
-    draw_text(&format!("Loaded chunks: {}",chunks),22.,76.,17.,WHITE);
+    draw_text(&format!("Chunks: {}  |  {}",chunks,atmosphere.label()),22.,76.,17.,WHITE);
     let slot=(w/10.).min(58.);
     let start=cx-slot*HOTBAR.len() as f32/2.;
     let y=h-slot-22.;
@@ -82,7 +90,7 @@ fn hud(p:&Player,selected:usize,active:bool,chunks:usize) {
         let x=start+i as f32*slot;
         draw_rectangle(x+1.,y,slot-2.,slot,Color::new(0.05,0.07,0.09,0.82));
         draw_rectangle_lines(x+1.,y,slot-2.,slot,if i==selected{3.}else{1.},if i==selected{WHITE}else{GRAY});
-        draw_rectangle(x+slot*0.22,y+slot*0.23,slot*0.56,slot*0.56,b.color(2));
+        atlas.icon(*b,x+slot*0.22,y+slot*0.23,slot*0.56);
         draw_text(&(i+1).to_string(),x+5.,y+14.,15.,WHITE);
     }
     let name=HOTBAR[selected].name();
@@ -92,7 +100,7 @@ fn hud(p:&Player,selected:usize,active:bool,chunks:usize) {
         draw_rectangle(0.,0.,w,h,Color::new(0.025,0.04,0.07,0.72));
         let title="RUSTCRAFT"; let a=measure_text(title,None,54,1.);
         draw_text(title,cx-a.width/2.,cy-40.,54.,WHITE);
-        let lines=["Click to enter the world","WASD · Move    SPACE · Jump    SHIFT · Sprint","LMB · Break    RMB · Place    1–8 · Select","ESC · Pause    R · Respawn"];
+        let lines=["Click to enter the world","WASD · Move    SPACE · Jump    SHIFT · Sprint","LMB · Break    RMB · Place    1–8 · Select","ESC · Pause    R · Respawn    T · Time"];
         for (i,line) in lines.iter().enumerate() {
             let size=measure_text(line,None,22,1.);
             draw_text(line,cx-size.width/2.,cy+8.+i as f32*30.,22.,WHITE);

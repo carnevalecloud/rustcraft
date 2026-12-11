@@ -24,6 +24,7 @@ On Linux you may need your distribution's OpenGL/X11 development libraries. Run 
 - 1–8 or mouse wheel: select material
 - Escape: release mouse / pause
 - R: respawn (while playing)
+- T: advance the in-game clock by three hours
 
 ## Prototype
 
@@ -32,5 +33,9 @@ On Linux you may need your distribution's OpenGL/X11 development libraries. Run 
 - First-person movement, gravity, AABB collision and voxel DDA picking
 - Eight unlimited creative materials, crosshair, target outline and hotbar
 - Incremental remeshing of changed chunks and their boundary neighbors
+- Original generated 16 × 16 pixel-art tiles with nearest filtering and atlas gutters
+- Vertex ambient occlusion, directional face shading, distance fog, global day/night lighting, sun, moon and stars
+- A 12-minute day/night cycle; time pauses with the game
+- OpenGL terrain shader with a basic textured fallback if shader loading returns an error
 
-This is an initial desktop prototype, not yet a survival game. World edits survive chunk unloading and revisiting in the current session, but are not saved to disk. The loader streams one new chunk per frame, retains a four-chunk radius, and remeshes neighbors when chunks load or unload. Unloaded space blocks movement until terrain arrives. Next milestones: water and coastlines, original pixel-art texture atlas, persistence, mobile controls and browser build, crafting, inventory, lighting and creatures.
+This is an initial desktop prototype, not yet a survival game. World edits survive chunk unloading and revisiting in the current session, but are not saved to disk. The loader streams one new chunk per frame, retains a four-chunk radius, and remeshes neighbors when chunks load or unload. Unloaded space blocks movement until terrain arrives. Next milestones: water and coastlines, persistence, mobile controls and browser build, crafting, inventory, lighting and creatures.
