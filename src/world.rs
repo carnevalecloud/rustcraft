@@ -1,21 +1,26 @@
 use macroquad::prelude::*;
 
-pub const SIZE: i32 = 96;
-pub const HEIGHT: i32 = 48;
+use std::collections::HashMap;
+
+pub const HEIGHT: i32 = 96;
 pub const CHUNK: i32 = 16;
-pub const CHUNKS: i32 = SIZE / CHUNK;
+pub const RADIUS: i32 = 3;
+pub type ChunkKey = (i32,i32);
+pub fn chunk_key(x:i32,z:i32)->ChunkKey { (x.div_euclid(CHUNK),z.div_euclid(CHUNK)) }
+pub fn neighbors((x,z):ChunkKey)->[ChunkKey;4] { [(x-1,z),(x+1,z),(x,z-1),(x,z+1)] }
+pub fn distance(a:ChunkKey,b:ChunkKey)->i32 { (a.0-b.0).abs().max((a.1-b.1).abs()) }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
-pub enum Block { Air, Grass, Dirt, Stone, Log, Leaves, Planks }
+pub enum Block { Air, Grass, Dirt, Stone, Log, Leaves, Planks, Sand, Snow }
 
-pub const HOTBAR: [Block; 6] = [Block::Grass, Block::Dirt, Block::Stone, Block::Log, Block::Leaves, Block::Planks];
+pub const HOTBAR: [Block; 8] = [Block::Grass, Block::Dirt, Block::Stone, Block::Log, Block::Leaves, Block::Planks, Block::Sand, Block::Snow];
 
 impl Block {
     pub fn name(self) -> &'static str {
         match self {
             Self::Air => "Air", Self::Grass => "Grass", Self::Dirt => "Dirt",
-            Self::Stone => "Stone", Self::Log => "Log", Self::Leaves => "Leaves", Self::Planks => "Planks",
+            Self::Stone => "Stone", Self::Log => "Log", Self::Leaves => "Leaves", Self::Planks => "Planks", Self::Sand => "Sand", Self::Snow => "Snow",
         }
     }
     pub fn color(self, face: usize) -> Color {
@@ -29,13 +34,31 @@ impl Block {
             Self::Log => (103,72,43),
             Self::Leaves => (52,117,48),
             Self::Planks => (190,149,95),
+            Self::Sand => (218,199,145),
+            Self::Snow => (231,240,244),
         };
         Color::from_rgba(r,g,b,255)
     }
 }
 
-#[derive(Clone)]
-pub struct World { blocks: Vec<Block> }
+#[derive(Clone,Debug,PartialEq,Eq)]
+struct Chunk { blocks: Vec<Block> }
+impl Chunk {
+    fn empty()->Self { Self{blocks:vec![Block::Air;(CHUNK*CHUNK*HEIGHT) as usize]} }
+    fn index(p:IVec3)->usize { (p.x.rem_euclid(CHUNK)+CHUNK*(p.z.rem_euclid(CHUNK)+CHUNK*p.y)) as usize }
+    fn get(&self,p:IVec3)->Block { self.blocks[Self::index(p)] }
+    fn set(&mut self,p:IVec3,b:Block) { let i=Self::index(p); self.blocks[i]=b; }
+}
+
+pub struct World {
+    seed:u32,
+    chunks:HashMap<ChunkKey,Chunk>,
+    // Sparse modifications survive unloading, independently of generated terrain.
+    edits:HashMap<ChunkKey,HashMap<IVec3,Block>>,
+}
+#[derive(Default)]
+pub struct StreamChanges { pub added:Vec<ChunkKey>, pub removed:Vec<ChunkKey> }
+
 
 pub fn hash(x: i32, z: i32, seed: u32) -> u32 {
     let mut n = (x as u32).wrapping_mul(0x9e3779b9) ^ (z as u32).wrapping_mul(0x85ebca6b) ^ seed;
@@ -59,60 +82,136 @@ fn noise(x: f32, z: f32, seed: u32) -> f32 {
     a*(1.0-v)+b*v
 }
 
-pub fn terrain_height(x: i32, z: i32, seed: u32) -> i32 {
-    (8.0 + 15.0*noise(x as f32/25.0,z as f32/25.0,seed)
-        + 5.0*noise(x as f32/9.0,z as f32/9.0,seed.wrapping_add(1))
-        + 2.0*noise(x as f32/3.0,z as f32/3.0,seed.wrapping_add(2))) as i32
+fn climate(x:i32,z:i32,seed:u32)->(f32,f32) {
+    (noise(x as f32/95.,z as f32/95.,seed.wrapping_add(70)),
+     noise(x as f32/120.,z as f32/120.,seed.wrapping_add(71)))
+}
+pub fn terrain_height(x:i32,z:i32,seed:u32)->i32 {
+    let (mountain,_)=climate(x,z,seed);
+    let ridge=((mountain-0.42).max(0.)*2.0).powi(2);
+    (18.0+17.0*noise(x as f32/38.,z as f32/38.,seed)
+        +6.0*noise(x as f32/10.,z as f32/10.,seed.wrapping_add(1))
+        +ridge*46.0*noise(x as f32/32.,z as f32/32.,seed.wrapping_add(2)))
+        .clamp(8.,(HEIGHT-9) as f32) as i32
+}
+fn surface(x:i32,z:i32,h:i32,seed:u32)->Block {
+    let (_,moisture)=climate(x,z,seed);
+    if h>=57 { Block::Snow }
+    else if moisture<0.30 && h<44 { Block::Sand }
+    else { Block::Grass }
+}
+fn noise3(x:f32,y:f32,z:f32,seed:u32)->f32 {
+    let i=x.floor() as i32; let j=y.floor() as i32; let k=z.floor() as i32;
+    let smooth=|v:f32|v*v*(3.-2.*v);
+    let u=smooth(x-i as f32); let v=smooth(y-j as f32); let t=smooth(z-k as f32);
+    let layer=|dy:i32| {
+        let s=seed ^ ((j+dy) as u32).wrapping_mul(0x9e3779b9);
+        let h=|dx,dz|hash(i+dx,k+dz,s) as f32/u32::MAX as f32;
+        let a=h(0,0)*(1.-u)+h(1,0)*u;
+        let b=h(0,1)*(1.-u)+h(1,1)*u;
+        a*(1.-t)+b*t
+    };
+    layer(0)*(1.-v)+layer(1)*v
+}
+fn make_chunk(key:ChunkKey,seed:u32)->Chunk {
+    let mut c=Chunk::empty();
+    let (x0,z0)=(key.0*CHUNK,key.1*CHUNK);
+    for z in z0..z0+CHUNK { for x in x0..x0+CHUNK {
+        let h=terrain_height(x,z,seed);
+        let top=surface(x,z,h,seed);
+        for y in 0..=h {
+            // Connected noise bands form winding caves. Keep the floor and most surfaces intact.
+            if y>2 && y<h-2 {
+                let a=noise3(x as f32/17.,y as f32/10.,z as f32/17.,seed.wrapping_add(80));
+                let b=noise3(x as f32/28.,y as f32/15.,z as f32/28.,seed.wrapping_add(81));
+                if (a-0.5).abs()<0.105 && b>0.53 { continue; }
+            }
+            let b=if y==h {top} else if y>=h-3 {if top==Block::Sand {Block::Sand}else{Block::Dirt}}else{Block::Stone};
+            c.set(ivec3(x,y,z),b);
+        }
+    }}
+    // Evaluate tree anchors beyond each edge so canopies match across chunks.
+    for gz in (z0-4).div_euclid(5)..=(z0+CHUNK+3).div_euclid(5) {
+        for gx in (x0-4).div_euclid(5)..=(x0+CHUNK+3).div_euclid(5) {
+            let (ax,az)=(gx*5,gz*5);
+            let n=hash(ax,az,seed.wrapping_add(30));
+            let x=ax+((n>>8)%3) as i32-1;
+            let z=az+((n>>12)%3) as i32-1;
+            let (_,wet)=climate(x,z,seed);
+            if n%(if wet>0.60 {2}else{5})!=0 || (x.abs()<5&&z.abs()<5) {continue;}
+            let h=terrain_height(x,z,seed);
+            if surface(x,z,h,seed)!=Block::Grass {continue;}
+            let top=h+4+((n>>16)%2) as i32;
+            for dy in -2i32..=1 { for dz in -2i32..=2 { for dx in -2i32..=2 {
+                let p=ivec3(x+dx,top+dy,z+dz);
+                let radius=if dy==1 {1}else{2};
+                if chunk_key(p.x,p.z)==key && World::inside(p) && dx.abs()<=radius && dz.abs()<=radius && dx.abs()+dz.abs()<=radius+1 && c.get(p)==Block::Air {c.set(p,Block::Leaves);}
+            }}}
+            if chunk_key(x,z)==key {for y in h+1..=top {c.set(ivec3(x,y,z),Block::Log);}}
+        }
+    }
+    c
 }
 
 impl World {
-    pub fn empty() -> Self { Self { blocks: vec![Block::Air; (SIZE*SIZE*HEIGHT) as usize] } }
-    pub fn generate(seed: u32) -> Self {
-        let mut w = Self::empty();
-        for z in 0..SIZE { for x in 0..SIZE {
-            let h = terrain_height(x,z,seed);
-            for y in 0..=h {
-                w.set(ivec3(x,y,z), if y==h { Block::Grass } else if y>=h-3 { Block::Dirt } else { Block::Stone });
-            }
-        }}
-        for z in (3..SIZE-3).step_by(5) { for x in (3..SIZE-3).step_by(5) {
-            let n = hash(x,z,seed.wrapping_add(30));
-            if n%4 != 0 || ((x-SIZE/2).abs()<7 && (z-SIZE/2).abs()<7) { continue; }
-            let x = x + ((n>>8)%3) as i32 - 1;
-            let z = z + ((n>>12)%3) as i32 - 1;
-            let y = terrain_height(x,z,seed);
-            let top = y + 4 + ((n>>16)%2) as i32;
-            for dy in -2i32..=1 { for dz in -2i32..=2 { for dx in -2i32..=2 {
-                let p = ivec3(x+dx,top+dy,z+dz);
-                let radius = if dy == 1 { 1 } else { 2 };
-                if dx.abs()<=radius && dz.abs()<=radius && dx.abs()+dz.abs()<=radius+1 && w.get(p)==Block::Air {
-                    w.set(p,Block::Leaves);
-                }
-            }}}
-            for yy in y+1..=top { w.set(ivec3(x,yy,z),Block::Log); }
-        }}
+    pub fn empty()->Self {
+        Self{seed:0,chunks:HashMap::new(),edits:HashMap::new()}
+    }
+    pub fn generate(seed:u32)->Self {
+        let mut w=Self{seed,..Self::empty()};
+        w.ensure_near((0,0));
         w
     }
-    fn index(p: IVec3) -> Option<usize> {
-        if p.x<0 || p.z<0 || p.y<0 || p.x>=SIZE || p.z>=SIZE || p.y>=HEIGHT { None }
-        else { Some((p.x + SIZE*(p.z + SIZE*p.y)) as usize) }
+    fn load(&mut self,key:ChunkKey)->bool {
+        if self.chunks.contains_key(&key) {return false;}
+        let mut chunk=make_chunk(key,self.seed);
+        if let Some(edits)=self.edits.get(&key) {for (&p,&b) in edits {chunk.set(p,b);}}
+        self.chunks.insert(key,chunk);
+        true
     }
-    pub fn inside(p: IVec3) -> bool { Self::index(p).is_some() }
-    pub fn get(&self,p: IVec3) -> Block { Self::index(p).map(|i|self.blocks[i]).unwrap_or(Block::Air) }
-    pub fn set(&mut self,p: IVec3,b: Block) -> bool {
-        if let Some(i)=Self::index(p) {
-            if self.blocks[i]==b { return false; }
-            self.blocks[i]=b; true
-        } else { false }
+    pub fn ensure_near(&mut self,center:ChunkKey) {
+        for z in center.1-1..=center.1+1 {for x in center.0-1..=center.0+1 {self.load((x,z));}}
     }
-    pub fn solid(&self,p: IVec3) -> bool {
-        p.y<0 || p.x<0 || p.x>=SIZE || p.z<0 || p.z>=SIZE || self.get(p)!=Block::Air
+    pub fn keys(&self)->impl Iterator<Item=ChunkKey>+'_ {self.chunks.keys().copied()}
+    pub fn loaded(&self,key:ChunkKey)->bool {self.chunks.contains_key(&key)}
+    pub fn count(&self)->usize {self.chunks.len()}
+    pub fn stream(&mut self,center:ChunkKey)->StreamChanges {
+        let mut changes=StreamChanges::default();
+        self.chunks.retain(|&k,_| {
+            let keep=distance(k,center)<=RADIUS+1;
+            if !keep {changes.removed.push(k);}
+            keep
+        });
+        let mut missing=Vec::new();
+        for z in center.1-RADIUS..=center.1+RADIUS {for x in center.0-RADIUS..=center.0+RADIUS {
+            if !self.loaded((x,z)){missing.push((x,z));}
+        }}
+        missing.sort_unstable_by_key(|&k| (distance(k,center),(k.0-center.0).abs()+(k.1-center.1).abs(),k));
+        // One new chunk per frame keeps streaming work bounded.
+        if let Some(&k)=missing.first() {self.load(k);changes.added.push(k);}
+        changes
     }
-    pub fn spawn(&self) -> Vec3 {
-        let x=SIZE/2; let z=SIZE/2;
-        let y=(0..HEIGHT).rev().find(|&y|self.get(ivec3(x,y,z))!=Block::Air).unwrap_or(0);
-        vec3(x as f32+0.5,y as f32+1.01,z as f32+0.5)
+    pub fn inside(p:IVec3)->bool {p.y>=0&&p.y<HEIGHT}
+    pub fn get(&self,p:IVec3)->Block {
+        if !Self::inside(p){return Block::Air;}
+        self.chunks.get(&chunk_key(p.x,p.z)).map(|c|c.get(p)).unwrap_or(Block::Air)
     }
+    pub fn set(&mut self,p:IVec3,b:Block)->bool {
+        if !Self::inside(p) {return false;}
+        let key=chunk_key(p.x,p.z);
+        let Some(c)=self.chunks.get_mut(&key) else {return false;};
+        if c.get(p)==b{return false;}
+        c.set(p,b);self.edits.entry(key).or_default().insert(p,b);true
+    }
+    pub fn solid(&self,p:IVec3)->bool {
+        p.y<0 || !self.loaded(chunk_key(p.x,p.z)) || self.get(p)!=Block::Air
+    }
+    pub fn spawn(&self)->Vec3 {
+        let y=(0..HEIGHT).rev().find(|&y|self.get(ivec3(0,y,0))!=Block::Air).unwrap_or(0);
+        vec3(0.5,y as f32+1.01,0.5)
+    }
+    #[cfg(test)]
+    pub fn blank_chunk(&mut self,key:ChunkKey){self.chunks.insert(key,Chunk::empty());}
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -146,23 +245,37 @@ pub fn raycast(w: &World, origin: Vec3, direction: Vec3, reach: f32) -> Option<H
 mod tests {
     use super::*;
     #[test] fn generation_is_repeatable() {
-        let a=World::generate(42); let b=World::generate(42);
-        assert_eq!(a.blocks,b.blocks);
-        assert_ne!(a.blocks,World::generate(43).blocks);
-        assert_eq!(a.get(a.spawn().floor().as_ivec3()),Block::Air);
+        assert_eq!(make_chunk((-2,3),42),make_chunk((-2,3),42));
+        assert_ne!(make_chunk((-2,3),42),make_chunk((-2,3),43));
+        let w=World::generate(42);
+        assert_eq!(w.get(w.spawn().floor().as_ivec3()),Block::Air);
+    }
+    #[test] fn signed_chunk_coordinates() {
+        assert_eq!(chunk_key(-1,-16),(-1,-1));
+        assert_eq!(chunk_key(-17,16),(-2,1));
+        let mut w=World::empty();w.blank_chunk((-1,-1));
+        assert!(w.set(ivec3(-1,5,-1),Block::Planks));
+        assert_eq!(w.get(ivec3(-1,5,-1)),Block::Planks);
     }
     #[test] fn ray_hits_correct_face_and_respects_reach() {
-        let mut w=World::empty(); w.set(ivec3(4,4,4),Block::Stone);
+        let mut w=World::empty(); w.blank_chunk((0,0));w.set(ivec3(4,4,4),Block::Stone);
         let o=vec3(1.5,4.5,4.5);
         let hit=raycast(&w,o,Vec3::X,5.0).unwrap();
-        assert_eq!(hit.block,ivec3(4,4,4));
-        assert_eq!(hit.normal,ivec3(-1,0,0));
+        assert_eq!(hit.block,ivec3(4,4,4));assert_eq!(hit.normal,ivec3(-1,0,0));
         assert!(raycast(&w,o,Vec3::X,2.0).is_none());
     }
-    #[test] fn writes_are_bounded() {
-        let mut w=World::empty();
-        assert!(!w.set(ivec3(-1,0,0),Block::Stone));
-        assert!(w.set(ivec3(0,0,0),Block::Stone));
-        assert!(!w.set(ivec3(0,0,0),Block::Stone));
+    #[test] fn edits_survive_unloading() {
+        let mut w=World::generate(42);
+        let p=ivec3(1,0,1);assert!(w.set(p,Block::Planks));
+        w.stream((20,20));assert!(!w.loaded((0,0)));
+        w.ensure_near((0,0));assert_eq!(w.get(p),Block::Planks);
+    }
+    #[test] fn stream_budget_and_safe_boundary() {
+        let mut w=World::generate(42);
+        assert_eq!(w.count(),9);
+        assert_eq!(w.stream((0,0)).added.len(),1);
+        assert_eq!(w.count(),10);
+        assert!(w.solid(ivec3(500,90,500)));
+        assert!(!w.set(ivec3(0,HEIGHT,0),Block::Stone));
     }
 }

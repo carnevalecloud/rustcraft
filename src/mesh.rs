@@ -1,5 +1,6 @@
 use macroquad::{models::{Mesh,Vertex},prelude::*};
-use crate::world::{Block,World,CHUNK,CHUNKS,HEIGHT,hash};
+use crate::world::{Block,World,CHUNK,HEIGHT,hash,ChunkKey,StreamChanges,neighbors};
+use std::collections::{HashMap,HashSet};
 
 // Counterclockwise when viewed from outside each cube.
 const FACES: [([i32;3],[[f32;3];4],f32);6]=[
@@ -15,15 +16,15 @@ const FACES: [([i32;3],[[f32;3];4],f32);6]=[
 const MAX_FACES: usize=750;
 fn empty_mesh()->Mesh { Mesh{vertices:Vec::new(),indices:Vec::new(),texture:None} }
 
-pub struct ChunkMeshes { chunks: Vec<Vec<Mesh>> }
+pub struct ChunkMeshes { chunks: HashMap<ChunkKey,Vec<Mesh>> }
 impl ChunkMeshes {
     pub fn new(w:&World)->Self {
-        let mut s=Self { chunks:(0..CHUNKS*CHUNKS).map(|_|Vec::new()).collect() };
-        for z in 0..CHUNKS { for x in 0..CHUNKS { s.rebuild(w,x,z); } }
+        let mut s=Self { chunks:HashMap::new() };
+        for (x,z) in w.keys() {s.rebuild(w,x,z);}
         s
     }
     fn rebuild(&mut self,w:&World,cx:i32,cz:i32) {
-        if cx<0 || cz<0 || cx>=CHUNKS || cz>=CHUNKS { return; }
+        if !w.loaded((cx,cz)) { self.chunks.remove(&(cx,cz)); return; }
         let mut result=Vec::new();
         let mut mesh=empty_mesh();
         for z in cz*CHUNK..(cz+1)*CHUNK {
@@ -51,17 +52,29 @@ impl ChunkMeshes {
             }
         }
         if !mesh.indices.is_empty() { result.push(mesh); }
-        self.chunks[(cx+cz*CHUNKS) as usize]=result;
+        self.chunks.insert((cx,cz),result);
     }
     pub fn changed(&mut self,w:&World,p:IVec3) {
-        let cx=p.x/CHUNK; let cz=p.z/CHUNK;
+        let cx=p.x.div_euclid(CHUNK); let cz=p.z.div_euclid(CHUNK);
         self.rebuild(w,cx,cz);
-        if p.x%CHUNK==0 { self.rebuild(w,cx-1,cz); }
-        if p.x%CHUNK==CHUNK-1 { self.rebuild(w,cx+1,cz); }
-        if p.z%CHUNK==0 { self.rebuild(w,cx,cz-1); }
-        if p.z%CHUNK==CHUNK-1 { self.rebuild(w,cx,cz+1); }
+        if p.x.rem_euclid(CHUNK)==0 { self.rebuild(w,cx-1,cz); }
+        if p.x.rem_euclid(CHUNK)==CHUNK-1 { self.rebuild(w,cx+1,cz); }
+        if p.z.rem_euclid(CHUNK)==0 { self.rebuild(w,cx,cz-1); }
+        if p.z.rem_euclid(CHUNK)==CHUNK-1 { self.rebuild(w,cx,cz+1); }
+    }
+    pub fn sync(&mut self,w:&World,changes:StreamChanges) {
+        let mut dirty=HashSet::new();
+        for k in changes.removed {
+            self.chunks.remove(&k);
+            dirty.extend(neighbors(k));
+        }
+        for k in changes.added {
+            dirty.insert(k);
+            dirty.extend(neighbors(k));
+        }
+        for (x,z) in dirty {if w.loaded((x,z)){self.rebuild(w,x,z);}}
     }
     pub fn draw(&self) {
-        for chunk in &self.chunks { for mesh in chunk { draw_mesh(mesh); } }
+        for chunk in self.chunks.values() { for mesh in chunk { draw_mesh(mesh); } }
     }
 }

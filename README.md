@@ -21,16 +21,16 @@ On Linux you may need your distribution's OpenGL/X11 development libraries. Run 
 - Left Shift: sprint
 - Left click: break block
 - Right click: place selected block
-- 1–6 or mouse wheel: select material
+- 1–8 or mouse wheel: select material
 - Escape: release mouse / pause
 - R: respawn (while playing)
 
 ## Prototype
 
-- Deterministic 96 × 48 × 96 bounded terrain, hills, soil and trees
+- Seeded, horizontally streamed terrain, 96 blocks high, with hills, mountains, forests, deserts, snow and underground caves
 - 16 × 16 horizontal chunk sections, hidden-face elimination, batched mesh rendering
 - First-person movement, gravity, AABB collision and voxel DDA picking
-- Six unlimited creative materials, crosshair, target outline and hotbar
+- Eight unlimited creative materials, crosshair, target outline and hotbar
 - Incremental remeshing of changed chunks and their boundary neighbors
 
-This is an initial desktop prototype, not yet a survival game. World edits are in memory only. Next milestones: streamed infinite chunks, original pixel-art texture atlas, persistence, mobile controls and browser build, crafting, inventory, lighting and creatures.
+This is an initial desktop prototype, not yet a survival game. World edits survive chunk unloading and revisiting in the current session, but are not saved to disk. The loader streams one new chunk per frame, retains a four-chunk radius, and remeshes neighbors when chunks load or unload. Unloaded space blocks movement until terrain arrives. Next milestones: water and coastlines, original pixel-art texture atlas, persistence, mobile controls and browser build, crafting, inventory, lighting and creatures.

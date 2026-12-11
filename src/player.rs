@@ -72,7 +72,7 @@ mod tests {
     use super::*;
     use crate::world::Block;
     #[test] fn collision_and_placement() {
-        let mut w=World::empty(); w.set(ivec3(2,0,2),Block::Stone);
+        let mut w=World::empty(); w.blank_chunk((0,0)); w.set(ivec3(2,0,2),Block::Stone);
         assert!(!collides(&w,vec3(2.5,1.,2.5)));
         assert!(collides(&w,vec3(2.5,0.9,2.5)));
         assert!(overlaps(vec3(2.5,1.,2.5),ivec3(2,2,2)));
