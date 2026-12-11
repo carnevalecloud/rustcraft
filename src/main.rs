@@ -40,7 +40,7 @@ async fn main() {
                 let _=world.stream((0,0));meshes=ChunkMeshes::new(&world);
             }
             let input=vec2(key(KeyCode::D)-key(KeyCode::A),key(KeyCode::W)-key(KeyCode::S));
-            player.update(&world,dt,input,is_key_pressed(KeyCode::Space),is_key_down(KeyCode::LeftShift));
+            player.update(&world,dt,input,is_key_pressed(KeyCode::Space),is_key_down(KeyCode::LeftShift),is_key_down(KeyCode::Space),is_key_down(KeyCode::LeftControl));
             for (i,k) in keys.iter().enumerate() { if is_key_pressed(*k) { selected=i; } }
             let wheel=mouse_wheel().1;
             if wheel!=0. { selected=(selected as i32-wheel.signum() as i32).rem_euclid(HOTBAR.len() as i32) as usize; }
@@ -49,7 +49,7 @@ async fn main() {
                     if world.set(hit.block,Block::Air) { meshes.changed(&world,hit.block); }
                 } else if is_mouse_button_pressed(MouseButton::Right) {
                     let p=hit.block+hit.normal;
-                    if hit.normal!=IVec3::ZERO && World::inside(p) && world.get(p)==Block::Air && !player.intersects(p) {
+                    if hit.normal!=IVec3::ZERO && World::inside(p) && !world.get(p).is_solid() && !player.intersects(p) {
                         if world.set(p,HOTBAR[selected]) { meshes.changed(&world,p); }
                     }
                 }
@@ -58,23 +58,28 @@ async fn main() {
         let center=chunk_key(player.feet.x.floor() as i32,player.feet.z.floor() as i32);
         let changes=world.stream(center);
         meshes.sync(&world,changes);
-        clear_background(atmosphere.sky());
         let eye=player.eye();
+        let underwater=world.submerged(eye);
+        clear_background(atmosphere.backdrop(underwater));
         set_camera(&Camera3D{position:eye,target:eye+player.direction(),up:Vec3::Y,fovy:72.0_f32.to_radians(),z_far:180.,..Default::default()});
-        atmosphere.celestial(eye);
-        atmosphere.begin(eye);
+        if !underwater{atmosphere.celestial(eye);}
+        atmosphere.begin(eye,underwater,false);
         meshes.draw();
         atmosphere.end();
         if let Some(hit)=raycast(&world,eye,player.direction(),6.) {
             draw_cube_wires(hit.block.as_vec3()+Vec3::splat(0.5),Vec3::splat(1.006),BLACK);
         }
+        atmosphere.begin(eye,underwater,true);
+        meshes.draw_water(eye);
+        atmosphere.end();
         set_default_camera();
-        hud(&player,selected,active,world.count(),&meshes.atlas,&atmosphere);
+        if underwater{draw_rectangle(0.,0.,screen_width(),screen_height(),Color::new(0.02,0.22,0.34,0.11));}
+        hud(&player,selected,active,world.count(),&meshes.atlas,&atmosphere,underwater);
         next_frame().await;
     }
 }
 
-fn hud(p:&Player,selected:usize,active:bool,chunks:usize,atlas:&Atlas,atmosphere:&Atmosphere) {
+fn hud(p:&Player,selected:usize,active:bool,chunks:usize,atlas:&Atlas,atmosphere:&Atmosphere,underwater:bool) {
     let w=screen_width(); let h=screen_height();
     let cx=w/2.; let cy=h/2.;
     draw_line(cx-7.,cy,cx+7.,cy,3.,BLACK); draw_line(cx,cy-7.,cx,cy+7.,3.,BLACK);
@@ -83,6 +88,7 @@ fn hud(p:&Player,selected:usize,active:bool,chunks:usize,atlas:&Atlas,atmosphere
     draw_text("RUSTCRAFT  /  CREATIVE",22.,34.,21.,WHITE);
     draw_text(&format!("XYZ {:.1} {:.1} {:.1} | {} FPS",p.feet.x,p.feet.y,p.feet.z,get_fps()),22.,55.,17.,WHITE);
     draw_text(&format!("Chunks: {}  |  {}",chunks,atmosphere.label()),22.,76.,17.,WHITE);
+    if underwater {draw_text("UNDERWATER | SPACE ascend / CTRL dive",18.,109.,19.,WHITE);}
     let slot=(w/10.).min(58.);
     let start=cx-slot*HOTBAR.len() as f32/2.;
     let y=h-slot-22.;

@@ -3,6 +3,7 @@ use macroquad::prelude::*;
 use std::collections::HashMap;
 
 pub const HEIGHT: i32 = 96;
+pub const SEA_LEVEL:i32=28;
 pub const CHUNK: i32 = 16;
 pub const RADIUS: i32 = 3;
 pub type ChunkKey = (i32,i32);
@@ -12,15 +13,16 @@ pub fn distance(a:ChunkKey,b:ChunkKey)->i32 { (a.0-b.0).abs().max((a.1-b.1).abs(
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
-pub enum Block { Air, Grass, Dirt, Stone, Log, Leaves, Planks, Sand, Snow }
+pub enum Block { Air, Grass, Dirt, Stone, Log, Leaves, Planks, Sand, Snow, Water }
 
 pub const HOTBAR: [Block; 8] = [Block::Grass, Block::Dirt, Block::Stone, Block::Log, Block::Leaves, Block::Planks, Block::Sand, Block::Snow];
 
 impl Block {
+    pub fn is_solid(self)->bool { !matches!(self,Self::Air|Self::Water) }
     pub fn name(self) -> &'static str {
         match self {
             Self::Air => "Air", Self::Grass => "Grass", Self::Dirt => "Dirt",
-            Self::Stone => "Stone", Self::Log => "Log", Self::Leaves => "Leaves", Self::Planks => "Planks", Self::Sand => "Sand", Self::Snow => "Snow",
+            Self::Stone => "Stone", Self::Log => "Log", Self::Leaves => "Leaves", Self::Planks => "Planks", Self::Sand => "Sand", Self::Snow => "Snow", Self::Water => "Water",
         }
     }
     pub fn color(self, face: usize) -> Color {
@@ -36,6 +38,7 @@ impl Block {
             Self::Planks => (190,149,95),
             Self::Sand => (218,199,145),
             Self::Snow => (231,240,244),
+            Self::Water => (46,116,179),
         };
         Color::from_rgba(r,g,b,255)
     }
@@ -89,14 +92,28 @@ fn climate(x:i32,z:i32,seed:u32)->(f32,f32) {
 pub fn terrain_height(x:i32,z:i32,seed:u32)->i32 {
     let (mountain,_)=climate(x,z,seed);
     let ridge=((mountain-0.42).max(0.)*2.0).powi(2);
-    (18.0+17.0*noise(x as f32/38.,z as f32/38.,seed)
-        +6.0*noise(x as f32/10.,z as f32/10.,seed.wrapping_add(1))
-        +ridge*46.0*noise(x as f32/32.,z as f32/32.,seed.wrapping_add(2)))
-        .clamp(8.,(HEIGHT-9) as f32) as i32
+    let xf=x as f32;let zf=z as f32;
+    let continent=noise(xf/150.,zf/150.,seed.wrapping_add(101));
+    let coast=(continent-0.43)*62.;
+    let land=SEA_LEVEL as f32+coast+9.*(noise(xf/38.,zf/38.,seed)-0.35)
+        +5.*noise(xf/10.,zf/10.,seed.wrapping_add(1))
+        +ridge*40.*noise(xf/32.,zf/32.,seed.wrapping_add(2))*((continent-0.4)*5.).clamp(0.,1.);
+    // A warped contour field creates continuous meandering lowland channels.
+    let warp=(noise(xf/39.,zf/39.,seed.wrapping_add(103))-0.5)*23.;
+    let channel=(noise((xf+warp)/86.,(zf-warp)/86.,seed.wrapping_add(104))-0.5).abs();
+    let river=((0.075-channel)/0.075).clamp(0.,1.);
+    let river=river*river*(3.-2.*river);
+    let carved=land+(land.min(SEA_LEVEL as f32-3.)-land)*river;
+    // Keep the original spawn on dry land, fading naturally into surrounding terrain.
+    let r=(xf*xf+zf*zf).sqrt();
+    let spawn_weight=(1.-r/22.).clamp(0.,1.);
+    let h=carved+(carved.max((SEA_LEVEL+5) as f32)-carved)*spawn_weight;
+    h.clamp(5.,(HEIGHT-9) as f32) as i32
 }
 fn surface(x:i32,z:i32,h:i32,seed:u32)->Block {
     let (_,moisture)=climate(x,z,seed);
-    if h>=57 { Block::Snow }
+    if h<=SEA_LEVEL+2 { Block::Sand }
+    else if h>=57 { Block::Snow }
     else if moisture<0.30 && h<44 { Block::Sand }
     else { Block::Grass }
 }
@@ -129,6 +146,7 @@ fn make_chunk(key:ChunkKey,seed:u32)->Chunk {
             let b=if y==h {top} else if y>=h-3 {if top==Block::Sand {Block::Sand}else{Block::Dirt}}else{Block::Stone};
             c.set(ivec3(x,y,z),b);
         }
+        for y in h+1..=SEA_LEVEL {c.set(ivec3(x,y,z),Block::Water);}
     }}
     // Evaluate tree anchors beyond each edge so canopies match across chunks.
     for gz in (z0-4).div_euclid(5)..=(z0+CHUNK+3).div_euclid(5) {
@@ -204,8 +222,9 @@ impl World {
         c.set(p,b);self.edits.entry(key).or_default().insert(p,b);true
     }
     pub fn solid(&self,p:IVec3)->bool {
-        p.y<0 || !self.loaded(chunk_key(p.x,p.z)) || self.get(p)!=Block::Air
+        p.y<0 || !self.loaded(chunk_key(p.x,p.z)) || self.get(p).is_solid()
     }
+    pub fn submerged(&self,position:Vec3)->bool {self.get(position.floor().as_ivec3())==Block::Water}
     pub fn spawn(&self)->Vec3 {
         let y=(0..HEIGHT).rev().find(|&y|self.get(ivec3(0,y,0))!=Block::Air).unwrap_or(0);
         vec3(0.5,y as f32+1.01,0.5)
@@ -233,7 +252,7 @@ pub fn raycast(w: &World, origin: Vec3, direction: Vec3, reach: f32) -> Option<H
     let delta=vec3(dx,dy,dz);
     let mut normal=IVec3::ZERO;
     loop {
-        if w.get(p)!=Block::Air { return Some(Hit{block:p,normal}); }
+        if w.get(p).is_solid() { return Some(Hit{block:p,normal}); }
         let a=if t.x<=t.y && t.x<=t.z {0} else if t.y<=t.z {1} else {2};
         if t[a]>reach { return None; }
         p[a]+=step[a]; t[a]+=delta[a];
@@ -249,6 +268,27 @@ mod tests {
         assert_ne!(make_chunk((-2,3),42),make_chunk((-2,3),43));
         let w=World::generate(42);
         assert_eq!(w.get(w.spawn().floor().as_ivec3()),Block::Air);
+    }
+    #[test] fn water_is_not_a_solid_or_ray_target() {
+        let mut w=World::empty();w.blank_chunk((0,0));
+        w.set(ivec3(3,4,4),Block::Water);w.set(ivec3(4,4,4),Block::Stone);
+        assert!(!w.solid(ivec3(3,4,4)));
+        assert!(w.submerged(vec3(3.5,4.5,4.5)));
+        assert_eq!(raycast(&w,vec3(2.5,4.5,4.5),Vec3::X,5.).unwrap().block,ivec3(4,4,4));
+    }
+    #[test] fn water_fills_low_columns() {
+        let seed=42;let mut found=false;
+        'search: for z in (-512..=512).step_by(16) {for x in (-512..=512).step_by(16) {
+            let h=terrain_height(x,z,seed);
+            if h<SEA_LEVEL-1 {
+                let c=make_chunk(chunk_key(x,z),seed);
+                assert_eq!(c.get(ivec3(x,SEA_LEVEL,z)),Block::Water);
+                assert_eq!(c.get(ivec3(x,h,z)),Block::Sand);
+                found=true;break 'search;
+            }
+        }}
+        assert!(found);
+        assert!(terrain_height(0,0,seed)>SEA_LEVEL);
     }
     #[test] fn signed_chunk_coordinates() {
         assert_eq!(chunk_key(-1,-16),(-1,-1));

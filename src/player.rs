@@ -16,16 +16,22 @@ impl Player {
         self.yaw-=delta.x*2.6;
         self.pitch=(self.pitch+delta.y*2.0).clamp(-1.54,1.54);
     }
-    pub fn update(&mut self,w:&World,dt:f32,input:Vec2,jump:bool,sprint:bool) {
+    pub fn update(&mut self,w:&World,dt:f32,input:Vec2,jump:bool,sprint:bool,swim_up:bool,swim_down:bool) {
         let f=vec3(self.yaw.sin(),0.,-self.yaw.cos());
         let r=vec3(self.yaw.cos(),0.,self.yaw.sin());
-        let speed=if sprint {7.0} else {4.6};
+        let wet=w.submerged(self.feet+Vec3::Y*0.8)||w.submerged(self.feet+Vec3::Y*0.2);
+        let speed=if wet {3.0}else if sprint {7.0} else {4.6};
         let movement=(f*input.y+r*input.x).normalize_or_zero()*speed;
-        if jump && self.grounded { self.velocity_y=7.0; self.grounded=false; }
+        if !wet && jump && self.grounded { self.velocity_y=7.0; self.grounded=false; }
         let steps=(dt/0.008).ceil().max(1.) as usize;
         let step=dt/steps as f32;
         for _ in 0..steps {
-            self.velocity_y=(self.velocity_y-21.0*step).max(-30.);
+            if wet {
+                let target=if swim_up {3.8}else if swim_down {-2.7}else{-0.35};
+                self.velocity_y+=(target-self.velocity_y)*(step*8.).min(1.);
+            }else{
+                self.velocity_y=(self.velocity_y-21.0*step).max(-30.);
+            }
             self.move_axis(w,0,movement.x*step);
             self.move_axis(w,2,movement.z*step);
             let dy=self.velocity_y*step;
@@ -71,6 +77,11 @@ pub fn collides(w:&World,feet:Vec3)->bool {
 mod tests {
     use super::*;
     use crate::world::Block;
+    #[test] fn water_allows_player_collision_space(){
+        let mut w=World::empty();w.blank_chunk((0,0));
+        w.set(ivec3(2,1,2),Block::Water);
+        assert!(!collides(&w,vec3(2.5,1.,2.5)));
+    }
     #[test] fn collision_and_placement() {
         let mut w=World::empty(); w.blank_chunk((0,0)); w.set(ivec3(2,0,2),Block::Stone);
         assert!(!collides(&w,vec3(2.5,1.,2.5)));

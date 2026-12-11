@@ -17,7 +17,8 @@ On Linux you may need your distribution's OpenGL/X11 development libraries. Run 
 - Click: capture the mouse (first click does not break a block)
 - WASD: move
 - Mouse: look
-- Space: jump
+- Space: jump / hold to swim upward
+- Left Ctrl: swim downward
 - Left Shift: sprint
 - Left click: break block
 - Right click: place selected block
@@ -36,6 +37,9 @@ On Linux you may need your distribution's OpenGL/X11 development libraries. Run 
 - Original generated 16 × 16 pixel-art tiles with nearest filtering and atlas gutters
 - Vertex ambient occlusion, directional face shading, distance fog, global day/night lighting, sun, moon and stars
 - A 12-minute day/night cycle; time pauses with the game
+- Sea-level oceans, inland basins, lowland river-like channels, sandy beaches and a dry spawn
+- Separate alpha-blended water mesh pass, animated surface shading and underwater fog
+- Water is non-solid; swimming, diving, and building into water are supported
 - OpenGL terrain shader with a basic textured fallback if shader loading returns an error
 
-This is an initial desktop prototype, not yet a survival game. World edits survive chunk unloading and revisiting in the current session, but are not saved to disk. The loader streams one new chunk per frame, retains a four-chunk radius, and remeshes neighbors when chunks load or unload. Unloaded space blocks movement until terrain arrives. Next milestones: water and coastlines, persistence, mobile controls and browser build, crafting, inventory, lighting and creatures.
+This is an initial desktop prototype, not yet a survival game. World edits survive chunk unloading and revisiting in the current session, but are not saved to disk. The loader streams one new chunk per frame, retains a four-chunk radius, and remeshes neighbors when chunks load or unload. Unloaded space blocks movement until terrain arrives. Water is static and does not refill after block placement; river channels are terrain contours, not a hydrological simulation. The terrain generation algorithm changed in 0.4. Next milestones: persistence, mobile controls and browser build, crafting, inventory, lighting and creatures.

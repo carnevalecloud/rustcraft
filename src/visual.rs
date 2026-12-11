@@ -1,6 +1,6 @@
 use macroquad::prelude::*;
 use macroquad::material::{load_material,gl_use_material,gl_use_default_material,Material,MaterialParams};
-use macroquad::miniquad::{Comparison,PipelineParams,ShaderSource,UniformDesc,UniformType};
+use macroquad::miniquad::{BlendState,Equation,BlendFactor,BlendValue,Comparison,PipelineParams,ShaderSource,UniformDesc,UniformType};
 use crate::world::{Block,hash};
 
 const TILE:u32=16;
@@ -23,6 +23,7 @@ pub fn tile(block:Block,face:usize)->u32 {
         Block::Planks=>7,
         Block::Sand=>8,
         Block::Snow=>9,
+        Block::Water=>10,
     }
 }
 fn pixel(id:u32,x:u32,y:u32)->[u8;4] {
@@ -41,6 +42,7 @@ fn pixel(id:u32,x:u32,y:u32)->[u8;4] {
         7=>{if y%4==0 || (x+(y/4%2)*8)%16==0 {(111,75,43)}else{(185,141,85)}},
         8=>(218,202,153),
         9=>(232,241,246),
+        10=>if (x+y/3)%9==0 {(72,153,199)}else{(40,110,169)},
         _=>(255,0,255)
     };
     let variation=if id==9 {grain/3}else{grain};
@@ -105,23 +107,32 @@ uniform sampler2D Texture;
 uniform vec3 Eye;
 uniform vec3 FogColor;
 uniform vec3 LightColor;
+uniform vec2 FogRange;
+uniform float WaterPass;
+uniform float Clock;
 void main() {
     vec3 c=texture2D(Texture,uv).rgb*color.rgb*LightColor;
     float d=length(world_pos-Eye);
-    float fog=smoothstep(25.0,53.0,d);
-    gl_FragColor=vec4(mix(c,FogColor,fog),1.0);
+    float fog=smoothstep(FogRange.x,FogRange.y,d);
+    float ripple=sin(world_pos.x*1.7+world_pos.z*0.9+Clock*1.8)*0.045;
+    c+=vec3(ripple)*WaterPass;
+    gl_FragColor=vec4(mix(c,FogColor,fog),mix(1.0,color.a,WaterPass));
 }
 "#;
-pub struct Atmosphere { material:Option<Material>, pub time:f32 }
-impl Atmosphere {
-    pub fn new()->Self {
-        let material=load_material(ShaderSource::Glsl{vertex:VERTEX,fragment:FRAGMENT},MaterialParams{
-            pipeline_params:PipelineParams{depth_write:true,depth_test:Comparison::LessOrEqual,..Default::default()},
-            uniforms:vec![UniformDesc::new("Eye",UniformType::Float3),UniformDesc::new("FogColor",UniformType::Float3),UniformDesc::new("LightColor",UniformType::Float3)],
+fn terrain_material(water:bool)->Option<Material> {
+    load_material(ShaderSource::Glsl{vertex:VERTEX,fragment:FRAGMENT},MaterialParams{
+        pipeline_params:PipelineParams{
+            depth_write:!water,depth_test:Comparison::LessOrEqual,
+            color_blend:if water {Some(BlendState::new(Equation::Add,BlendFactor::Value(BlendValue::SourceAlpha),BlendFactor::OneMinusValue(BlendValue::SourceAlpha)))}else{None},
             ..Default::default()
-        }).map_err(|e|eprintln!("Terrain shader unavailable: {:?}",e)).ok();
-        Self{material,time:0.27}
-    }
+        },
+        uniforms:vec![UniformDesc::new("Eye",UniformType::Float3),UniformDesc::new("FogColor",UniformType::Float3),UniformDesc::new("LightColor",UniformType::Float3),UniformDesc::new("FogRange",UniformType::Float2),UniformDesc::new("WaterPass",UniformType::Float1),UniformDesc::new("Clock",UniformType::Float1)],
+        ..Default::default()
+    }).map_err(|e|eprintln!("Terrain shader unavailable: {:?}",e)).ok()
+}
+pub struct Atmosphere { material:Option<Material>, water:Option<Material>, pub time:f32 }
+impl Atmosphere {
+    pub fn new()->Self {Self{material:terrain_material(false),water:terrain_material(true),time:0.27}}
     pub fn advance(&mut self,dt:f32){self.time=(self.time+dt/720.).rem_euclid(1.);}
     pub fn angle(&self)->f32{(self.time-0.25)*std::f32::consts::TAU}
     pub fn daylight(&self)->f32 {
@@ -135,12 +146,20 @@ impl Atmosphere {
         let minutes=((self.time*1440.+360.) as u32)%1440;
         format!("{:02}:{:02}",minutes/60,minutes%60)
     }
-    pub fn begin(&self,eye:Vec3) {
-        if let Some(m)=&self.material {
-            let sky=self.sky();let day=self.daylight();
+    pub fn backdrop(&self,underwater:bool)->Color {
+        if underwater {let d=self.daylight();Color::new(0.025+0.055*d,0.11+0.18*d,0.18+0.24*d,1.)}else{self.sky()}
+    }
+    pub fn begin(&self,eye:Vec3,underwater:bool,water_pass:bool) {
+        let material=if water_pass{&self.water}else{&self.material};
+        if let Some(m)=material {
+            let sky=self.backdrop(underwater);let day=self.daylight();
             m.set_uniform("Eye",eye);
             m.set_uniform("FogColor",vec3(sky.r,sky.g,sky.b));
-            m.set_uniform("LightColor",vec3(0.25+day*0.75,0.31+day*0.69,0.49+day*0.51));
+            let light=vec3(0.25+day*0.75,0.31+day*0.69,0.49+day*0.51);
+            m.set_uniform("LightColor",if underwater {light*vec3(0.48,0.76,0.92)}else{light});
+            m.set_uniform("FogRange",if underwater{vec2(2.,17.)}else{vec2(25.,53.)});
+            m.set_uniform("WaterPass",if water_pass{1.0f32}else{0.0f32});
+            m.set_uniform("Clock",get_time() as f32%10000.);
             gl_use_material(m);
         }
     }
