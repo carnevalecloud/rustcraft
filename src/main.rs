@@ -3,6 +3,9 @@ mod world;
 mod mesh;
 mod player;
 mod visual;
+mod save;
+mod menu;
+use std::path::PathBuf;
 use visual::{Atlas,Atmosphere};
 use world::{World,Block,HOTBAR,raycast,chunk_key};
 use mesh::ChunkMeshes;
@@ -17,22 +20,60 @@ fn key(k:KeyCode)->f32 { if is_key_down(k){1.}else{0.} }
 
 #[macroquad::main(config)]
 async fn main() {
-    let mut world=World::generate(20261211);
+    capture(false);
+    let mut menu=menu::Menu::new();
+    let mut fov=72.0f32;let mut sensitivity=1.0f32;
+    loop{
+        set_default_camera();
+        match menu.draw(){
+            Some(menu::Action::Quit)=>break,
+            Some(menu::Action::Create(name,seed))=>{
+                match save::new_path(){
+                    Ok(path)=>{
+                        let w=World::generate(seed);let p=Player::new(&w);
+                        let data=save::Save::capture(&name,&w,&p,0.27,0);
+                        match save::write(&path,&data){
+                            Ok(())=>{next_frame().await;play(path,name,w,p,0.27,0,&mut fov,&mut sensitivity).await;menu.refresh();}
+                            Err(e)=>menu.message=e.to_string(),
+                        }
+                    }
+                    Err(e)=>menu.message=e.to_string(),
+                }
+            }
+            Some(menu::Action::Load(path))=>{
+                match save::read(&path){
+                    Ok(s)=>{let (w,p)=s.restore();next_frame().await;play(path,s.name,w,p,s.time.rem_euclid(1.),s.selected,&mut fov,&mut sensitivity).await;menu.refresh();}
+                    Err(e)=>menu.message=e.to_string(),
+                }
+            }
+            None=>{}
+        }
+        next_frame().await;
+    }
+}
+async fn play(path:PathBuf,name:String,mut world:World,mut player:Player,time:f32,mut selected:usize,fov:&mut f32,sensitivity:&mut f32){
     let mut meshes=ChunkMeshes::new(&world);
-    let mut player=Player::new(&world);
-    let mut selected=0usize;
     let mut atmosphere=Atmosphere::new();
-    let mut active=false;
+    atmosphere.time=time;
+    let mut active=true;
+    capture(true);
+    let mut skip_input=true;
+    let mut last_save=get_time();
+    let mut message=String::new();
     let keys=[KeyCode::Key1,KeyCode::Key2,KeyCode::Key3,KeyCode::Key4,KeyCode::Key5,KeyCode::Key6,KeyCode::Key7,KeyCode::Key8];
     loop {
         let dt=get_frame_time().min(0.05);
-        let mut just_captured=false;
-        if is_key_pressed(KeyCode::Escape) && active { active=false; capture(false); }
-        if !active && is_mouse_button_pressed(MouseButton::Left) {
-            active=true; just_captured=true; capture(true);
+        if is_key_pressed(KeyCode::Escape) {
+            active=!active;capture(active);skip_input=true;
+            if !active {
+                message=match save::write(&path,&save::Save::capture(&name,&world,&player,atmosphere.time,selected)){
+                    Ok(())=>{last_save=get_time();"World saved.".into()},
+                    Err(e)=>format!("Save failed: {}",e)
+                };
+            }
         }
-        if active && !just_captured {
-            player.look(mouse_delta_position());
+        if active && !skip_input {
+            player.look(mouse_delta_position()* *sensitivity);
             atmosphere.advance(dt);
             if is_key_pressed(KeyCode::T) {atmosphere.time=(atmosphere.time+0.125).rem_euclid(1.);}
             if is_key_pressed(KeyCode::R) {
@@ -55,13 +96,20 @@ async fn main() {
                 }
             }
         }
+        skip_input=false;
+        if active && get_time()-last_save>=15. {
+            message=match save::write(&path,&save::Save::capture(&name,&world,&player,atmosphere.time,selected)){
+                Ok(())=>"Autosaved.".into(),Err(e)=>format!("Save failed: {}",e)
+            };
+            last_save=get_time();
+        }
         let center=chunk_key(player.feet.x.floor() as i32,player.feet.z.floor() as i32);
         let changes=world.stream(center);
         meshes.sync(&world,changes);
         let eye=player.eye();
         let underwater=world.submerged(eye);
         clear_background(atmosphere.backdrop(underwater));
-        set_camera(&Camera3D{position:eye,target:eye+player.direction(),up:Vec3::Y,fovy:72.0_f32.to_radians(),z_far:180.,..Default::default()});
+        set_camera(&Camera3D{position:eye,target:eye+player.direction(),up:Vec3::Y,fovy:fov.to_radians(),z_far:180.,..Default::default()});
         if !underwater{atmosphere.celestial(eye);}
         atmosphere.begin(eye,underwater,false);
         meshes.draw();
@@ -74,12 +122,29 @@ async fn main() {
         atmosphere.end();
         set_default_camera();
         if underwater{draw_rectangle(0.,0.,screen_width(),screen_height(),Color::new(0.02,0.22,0.34,0.11));}
-        hud(&player,selected,active,world.count(),&meshes.atlas,&atmosphere,underwater);
+        hud(&player,selected,world.count(),&meshes.atlas,&atmosphere,underwater);
+        if active && message.starts_with("Save failed"){draw_text("Save failed! Pause to retry.",12.,screen_height()-95.,20.,ORANGE);}
+        if !active{
+            let action=menu::pause(&name,&message,fov,sensitivity);
+            match action{
+                menu::PauseAction::Resume=>{active=true;capture(true);skip_input=true;}
+                menu::PauseAction::Save|menu::PauseAction::Exit=>{
+                    match save::write(&path,&save::Save::capture(&name,&world,&player,atmosphere.time,selected)){
+                        Ok(())=>{
+                            last_save=get_time();message="World saved.".into();
+                            if matches!(action,menu::PauseAction::Exit){capture(false);return;}
+                        }
+                        Err(e)=>message=format!("Save failed: {}",e)
+                    }
+                }
+                menu::PauseAction::None=>{}
+            }
+        }
         next_frame().await;
     }
 }
 
-fn hud(p:&Player,selected:usize,active:bool,chunks:usize,atlas:&Atlas,atmosphere:&Atmosphere,underwater:bool) {
+fn hud(p:&Player,selected:usize,chunks:usize,atlas:&Atlas,atmosphere:&Atmosphere,underwater:bool) {
     let w=screen_width(); let h=screen_height();
     let cx=w/2.; let cy=h/2.;
     draw_line(cx-7.,cy,cx+7.,cy,3.,BLACK); draw_line(cx,cy-7.,cx,cy+7.,3.,BLACK);
@@ -102,14 +167,4 @@ fn hud(p:&Player,selected:usize,active:bool,chunks:usize,atlas:&Atlas,atmosphere
     let name=HOTBAR[selected].name();
     let size=measure_text(name,None,23,1.);
     draw_text(name,cx-size.width/2.,y-10.,23.,WHITE);
-    if !active {
-        draw_rectangle(0.,0.,w,h,Color::new(0.025,0.04,0.07,0.72));
-        let title="RUSTCRAFT"; let a=measure_text(title,None,54,1.);
-        draw_text(title,cx-a.width/2.,cy-40.,54.,WHITE);
-        let lines=["Click to enter the world","WASD · Move    SPACE · Jump    SHIFT · Sprint","LMB · Break    RMB · Place    1–8 · Select","ESC · Pause    R · Respawn    T · Time"];
-        for (i,line) in lines.iter().enumerate() {
-            let size=measure_text(line,None,22,1.);
-            draw_text(line,cx-size.width/2.,cy+8.+i as f32*30.,22.,WHITE);
-        }
-    }
 }

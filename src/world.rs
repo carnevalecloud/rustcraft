@@ -11,7 +11,7 @@ pub fn chunk_key(x:i32,z:i32)->ChunkKey { (x.div_euclid(CHUNK),z.div_euclid(CHUN
 pub fn neighbors((x,z):ChunkKey)->[ChunkKey;4] { [(x-1,z),(x+1,z),(x,z-1),(x,z+1)] }
 pub fn distance(a:ChunkKey,b:ChunkKey)->i32 { (a.0-b.0).abs().max((a.1-b.1).abs()) }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[repr(u8)]
 pub enum Block { Air, Grass, Dirt, Stone, Log, Leaves, Planks, Sand, Snow, Water }
 
@@ -172,6 +172,18 @@ fn make_chunk(key:ChunkKey,seed:u32)->Chunk {
 }
 
 impl World {
+    pub fn seed(&self)->u32 {self.seed}
+    pub fn edits(&self)->impl Iterator<Item=(IVec3,Block)>+'_ {
+        self.edits.values().flat_map(|chunk|chunk.iter().map(|(&p,&b)|(p,b)))
+    }
+    pub fn restore(seed:u32,edits:impl IntoIterator<Item=(IVec3,Block)>,center:ChunkKey)->Self {
+        let mut w=Self{seed,..Self::empty()};
+        for (p,b) in edits {
+            if Self::inside(p){w.edits.entry(chunk_key(p.x,p.z)).or_default().insert(p,b);}
+        }
+        w.ensure_near(center);
+        w
+    }
     pub fn empty()->Self {
         Self{seed:0,chunks:HashMap::new(),edits:HashMap::new()}
     }

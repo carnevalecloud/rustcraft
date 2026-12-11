@@ -14,7 +14,7 @@ On Linux you may need your distribution's OpenGL/X11 development libraries. Run 
 
 ## Controls
 
-- Click: capture the mouse (first click does not break a block)
+- Select or create a world in the main menu
 - WASD: move
 - Mouse: look
 - Space: jump / hold to swim upward
@@ -23,7 +23,7 @@ On Linux you may need your distribution's OpenGL/X11 development libraries. Run 
 - Left click: break block
 - Right click: place selected block
 - 1–8 or mouse wheel: select material
-- Escape: release mouse / pause
+- Escape: toggle pause menu (resume, save now, save and return, FOV and mouse sensitivity)
 - R: respawn (while playing)
 - T: advance the in-game clock by three hours
 
@@ -42,4 +42,8 @@ On Linux you may need your distribution's OpenGL/X11 development libraries. Run 
 - Water is non-solid; swimming, diving, and building into water are supported
 - OpenGL terrain shader with a basic textured fallback if shader loading returns an error
 
-This is an initial desktop prototype, not yet a survival game. World edits survive chunk unloading and revisiting in the current session, but are not saved to disk. The loader streams one new chunk per frame, retains a four-chunk radius, and remeshes neighbors when chunks load or unload. Unloaded space blocks movement until terrain arrives. Water is static and does not refill after block placement; river channels are terrain contours, not a hydrological simulation. The terrain generation algorithm changed in 0.4. Next milestones: persistence, mobile controls and browser build, crafting, inventory, lighting and creatures.
+## Worlds and saves
+
+Create named worlds using numeric or text seeds, or leave the seed blank for a random seed. Load or delete worlds from the menu; deletion requires confirmation. Saves live under `worlds/` relative to the working directory. A versioned JSON file stores the seed, modified blocks, position, view direction, selected material, and time. The game autosaves every 15 seconds during play and saves on pause or explicit save-and-return. Close via the menu to avoid losing progress since the last autosave. Settings apply for the current app session. Saving uses a synced temporary file and rename; unsupported or damaged files cannot be loaded.
+
+This is an initial desktop prototype, not yet a survival game. The loader streams one new chunk per frame, retains a four-chunk radius, and remeshes neighbors when chunks load or unload. Unloaded space blocks movement until terrain arrives. Water is static and does not refill after block placement; river channels are terrain contours, not a hydrological simulation. The terrain generation algorithm changed in 0.4. Next milestones: inventory and crafting, mobile controls and browser build, lighting and creatures.
