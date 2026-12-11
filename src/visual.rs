@@ -6,7 +6,7 @@ use crate::world::{Block,hash};
 const TILE:u32=16;
 const CELL:u32=18;
 const COLS:u32=4;
-const ROWS:u32=4;
+const ROWS:u32=5;
 const WIDTH:u32=COLS*CELL;
 const HEIGHT:u32=ROWS*CELL;
 
@@ -24,7 +24,7 @@ pub fn tile(block:Block,face:usize)->u32 {
         Block::Sand=>8,
         Block::Snow=>9,
         Block::Water=>10,
-        Block::CraftingTable=>11,Block::CoalOre=>12,Block::IronOre=>13,Block::GoldOre=>14,Block::DiamondOre=>15,
+        Block::CraftingTable=>11,Block::CoalOre=>12,Block::IronOre=>13,Block::GoldOre=>14,Block::DiamondOre=>15,Block::Furnace=>16,
     }
 }
 fn pixel(id:u32,x:u32,y:u32)->[u8;4] {
@@ -46,6 +46,7 @@ fn pixel(id:u32,x:u32,y:u32)->[u8;4] {
         10=>if (x+y/3)%9==0 {(72,153,199)}else{(40,110,169)},
         11=>if x%5==0||y%5==0 {(91,56,32)}else{(177,122,63)},
         12..=15=>if hash((x/3) as i32,(y/3) as i32,id)%4==0 {match id{12=>(41,43,45),13=>(197,149,122),14=>(230,190,63),_=>(75,218,211)}}else{(137,141,143)},
+        16=>if x>3&&x<12&&y>6&&y<13 {(43,43,45)}else{(112,116,120)},
         _=>(255,0,255)
     };
     let variation=if id==9 {grain/3}else{grain};

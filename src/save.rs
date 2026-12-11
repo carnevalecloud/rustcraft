@@ -33,7 +33,7 @@ impl Save {
         if !self.position.iter().all(|v|v.is_finite())||self.position[0].abs()>10_000_000.||self.position[2].abs()>10_000_000.||self.position[1]<0.||self.position[1]>(HEIGHT+16) as f32{return Err(invalid("Invalid player position"));}
         if !self.yaw.is_finite()||!self.pitch.is_finite()||!self.time.is_finite()||self.selected>=HOTBAR.len(){return Err(invalid("Invalid player state"));}
         if self.edits.iter().any(|e|!bounded(e.x)||!bounded(e.z)||e.y<0||e.y>=HEIGHT){return Err(invalid("Invalid block edit"));}
-        if !self.session.inventory.valid(){return Err(invalid("Invalid inventory"));}
+        if !self.session.vitals.valid()||!self.session.inventory.valid(){return Err(invalid("Invalid inventory"));}
         Ok(())
     }
     pub fn restore(&self)->(World,Player) {

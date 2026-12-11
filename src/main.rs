@@ -6,6 +6,7 @@ mod visual;
 mod save;
 mod menu;
 mod inventory;
+mod survival;
 use inventory::{Session,Item};
 use std::path::PathBuf;
 use visual::{Atlas,Atmosphere};
@@ -58,8 +59,9 @@ async fn play(path:PathBuf,name:String,mut world:World,mut player:Player,time:f3
     let mut meshes=ChunkMeshes::new(&world);
     let mut atmosphere=Atmosphere::new();
     atmosphere.time=time;
-    let mut active=true;
-    capture(true);
+    let mut active=session.creative()||!session.vitals.dead();
+    capture(active);
+    let mut mobs=survival::Mobs::new();
     let mut skip_input=true;
     let mut last_save=get_time();
     let mut message=String::new();
@@ -68,7 +70,8 @@ async fn play(path:PathBuf,name:String,mut world:World,mut player:Player,time:f3
     let keys=[KeyCode::Key1,KeyCode::Key2,KeyCode::Key3,KeyCode::Key4,KeyCode::Key5,KeyCode::Key6,KeyCode::Key7,KeyCode::Key8];
     loop {
         let dt=get_frame_time().min(0.05);
-        if inventory_open && (is_key_pressed(KeyCode::Escape)||is_key_pressed(KeyCode::E)) {
+        if !session.creative()&&session.vitals.dead(){active=false;capture(false);}
+        else if inventory_open && (is_key_pressed(KeyCode::Escape)||is_key_pressed(KeyCode::E)) {
             inventory_open=false;active=true;capture(true);skip_input=true;swap=None;
         } else if active && !session.creative() && is_key_pressed(KeyCode::E){
             inventory_open=true;active=false;capture(false);mining=None;
@@ -90,11 +93,19 @@ async fn play(path:PathBuf,name:String,mut world:World,mut player:Player,time:f3
                 let _=world.stream((0,0));meshes=ChunkMeshes::new(&world);
             }
             let input=vec2(key(KeyCode::D)-key(KeyCode::A),key(KeyCode::W)-key(KeyCode::S));
-            player.update(&world,dt,input,is_key_pressed(KeyCode::Space),is_key_down(KeyCode::LeftShift),is_key_down(KeyCode::Space),is_key_down(KeyCode::LeftControl));
+            let fall=player.update(&world,dt,input,is_key_pressed(KeyCode::Space),is_key_down(KeyCode::LeftShift),is_key_down(KeyCode::Space),is_key_down(KeyCode::LeftControl));
+            if !session.creative(){
+                session.vitals.update(dt,world.submerged(player.eye()),input.length_squared()>0.,is_key_down(KeyCode::LeftShift),fall);
+                mobs.update(&world,&player,&mut session.vitals,dt,atmosphere.daylight()<0.30);
+            }
             for (i,k) in keys.iter().enumerate() { if is_key_pressed(*k) { selected=i; } }
             let wheel=mouse_wheel().1;
             if wheel!=0. { selected=(selected as i32-wheel.signum() as i32).rem_euclid(HOTBAR.len() as i32) as usize; }
-            if let Some(hit)=raycast(&world,player.eye(),player.direction(),6.0) {
+            let ate=!session.creative()&&is_key_pressed(KeyCode::F)&&session.inventory.item(selected).map(|item|session.vitals.eat(item)).unwrap_or(false);
+            if ate{session.inventory.take_one(selected);}
+            let attacked=!session.creative()&&is_mouse_button_pressed(MouseButton::Left)&&mobs.hit(&world,&player,&mut session.inventory,selected);
+            if attacked{mining=None;}
+            else if let Some(hit)=raycast(&world,player.eye(),player.direction(),6.0) {
                 if hit.block.y>0 && (if session.creative(){is_mouse_button_pressed(MouseButton::Left)}else{is_mouse_button_down(MouseButton::Left)}) {
                     let block=world.get(hit.block);
                     let tool=if session.creative(){None}else{session.inventory.item(selected)};
@@ -112,7 +123,7 @@ async fn play(path:PathBuf,name:String,mut world:World,mut player:Player,time:f3
                 }else{
                     mining=None;
                     if is_mouse_button_pressed(MouseButton::Right){
-                        if !session.creative() && world.get(hit.block)==Block::CraftingTable{
+                        if !session.creative() && matches!(world.get(hit.block),Block::CraftingTable|Block::Furnace){
                             inventory_open=true;active=false;capture(false);
                         }else if let Some(block)=session.block(selected){
                             let p=hit.block+hit.normal;
@@ -123,6 +134,10 @@ async fn play(path:PathBuf,name:String,mut world:World,mut player:Player,time:f3
                     }
                 }
             }else{mining=None;}
+        }
+        if !session.creative()&&session.vitals.dead()&&active{
+            active=false;inventory_open=false;capture(false);mining=None;
+            if let Err(e)=save::write(&path,&save::Save::capture(&name,&world,&player,atmosphere.time,selected,&session)){message=format!("Save failed: {}",e);}
         }
         skip_input=false;
         if active && get_time()-last_save>=15. {
@@ -142,6 +157,7 @@ async fn play(path:PathBuf,name:String,mut world:World,mut player:Player,time:f3
         atmosphere.begin(eye,underwater,false);
         meshes.draw();
         atmosphere.end();
+        if !session.creative(){mobs.draw();}
         if let Some(hit)=raycast(&world,eye,player.direction(),6.) {
             draw_cube_wires(hit.block.as_vec3()+Vec3::splat(0.5),Vec3::splat(1.006),BLACK);
         }
@@ -152,9 +168,27 @@ async fn play(path:PathBuf,name:String,mut world:World,mut player:Player,time:f3
         if underwater{draw_rectangle(0.,0.,screen_width(),screen_height(),Color::new(0.02,0.22,0.34,0.11));}
         hud(&player,selected,world.count(),&meshes.atlas,&atmosphere,underwater,&session,mining.map(|(_,_,v)|v));
         if active && message.starts_with("Save failed"){draw_text("Save failed! Pause to retry.",12.,screen_height()-95.,20.,ORANGE);}
-        if inventory_open{
+        if !session.creative()&&session.vitals.dead(){
+            draw_rectangle(0.,0.,screen_width(),screen_height(),Color::new(0.20,0.02,0.02,0.78));
+            let x=screen_width()/2.-150.;let y=screen_height()/2.-80.;
+            draw_text("YOU DIED",x+42.,y,42.,WHITE);
+            draw_text("Your inventory is retained in this prototype.",x-20.,y+29.,18.,LIGHTGRAY);
+            if menu::button(x,y+50.,300.,45.,"Respawn",true){
+                world.ensure_near((0,0));player=Player::new(&world);let _=world.stream((0,0));meshes=ChunkMeshes::new(&world);
+                session.vitals=survival::Vitals::default();mobs=survival::Mobs::new();inventory_open=false;
+                active=true;capture(true);skip_input=true;
+                if let Err(e)=save::write(&path,&save::Save::capture(&name,&world,&player,atmosphere.time,selected,&session)){message=format!("Save failed: {}",e);}
+            }
+            if menu::button(x,y+105.,300.,45.,"Save & return to menu",true){
+                match save::write(&path,&save::Save::capture(&name,&world,&player,atmosphere.time,selected,&session)){
+                    Ok(())=>{capture(false);return;},Err(e)=>message=format!("Save failed: {}",e)
+                }
+            }
+            if message.starts_with("Save failed"){draw_text("Save failed. Retry or respawn.",x,y+172.,18.,ORANGE);}
+        }else if inventory_open{
             let table=inventory::nearby_table(&world,player.eye());
-            inventory::panel(&mut session.inventory,&meshes.atlas,table,&mut swap,&mut recipe_page);
+            let furnace=inventory::nearby_furnace(&world,player.eye());
+            inventory::panel(&mut session.inventory,&meshes.atlas,table,furnace,&mut swap,&mut recipe_page);
         }else if !active{
             let action=menu::pause(&name,&message,fov,sensitivity);
             match action{
@@ -185,6 +219,7 @@ fn hud(p:&Player,selected:usize,chunks:usize,atlas:&Atlas,atmosphere:&Atmosphere
     draw_text(&format!("XYZ {:.1} {:.1} {:.1} | {} FPS",p.feet.x,p.feet.y,p.feet.z,get_fps()),22.,55.,17.,WHITE);
     draw_text(&format!("Chunks: {}  |  {}",chunks,atmosphere.label()),22.,76.,17.,WHITE);
     if underwater {draw_text("UNDERWATER | SPACE ascend / CTRL dive",18.,109.,19.,WHITE);}
+    if !session.creative(){survival::hud(&session.vitals,18.,132.,underwater);}
     let slot=(w/10.).min(58.);
     let start=cx-slot*HOTBAR.len() as f32/2.;
     let y=h-slot-22.;

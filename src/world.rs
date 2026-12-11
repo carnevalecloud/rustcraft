@@ -13,7 +13,7 @@ pub fn distance(a:ChunkKey,b:ChunkKey)->i32 { (a.0-b.0).abs().max((a.1-b.1).abs(
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[repr(u8)]
-pub enum Block { Air, Grass, Dirt, Stone, Log, Leaves, Planks, Sand, Snow, Water, CraftingTable, CoalOre, IronOre, GoldOre, DiamondOre }
+pub enum Block { Air, Grass, Dirt, Stone, Log, Leaves, Planks, Sand, Snow, Water, CraftingTable, CoalOre, IronOre, GoldOre, DiamondOre, Furnace }
 
 pub const HOTBAR: [Block; 8] = [Block::Grass, Block::Dirt, Block::Stone, Block::Log, Block::Leaves, Block::Planks, Block::Sand, Block::Snow];
 
@@ -22,7 +22,7 @@ impl Block {
     pub fn name(self) -> &'static str {
         match self {
             Self::Air => "Air", Self::Grass => "Grass", Self::Dirt => "Dirt",
-            Self::Stone => "Stone", Self::Log => "Log", Self::Leaves => "Leaves", Self::Planks => "Planks", Self::Sand => "Sand", Self::Snow => "Snow", Self::Water => "Water", Self::CraftingTable => "Crafting table", Self::CoalOre => "Coal ore", Self::IronOre => "Iron ore", Self::GoldOre => "Gold ore", Self::DiamondOre => "Diamond ore",
+            Self::Stone => "Stone", Self::Log => "Log", Self::Leaves => "Leaves", Self::Planks => "Planks", Self::Sand => "Sand", Self::Snow => "Snow", Self::Water => "Water", Self::CraftingTable => "Crafting table", Self::CoalOre => "Coal ore", Self::IronOre => "Iron ore", Self::GoldOre => "Gold ore", Self::DiamondOre => "Diamond ore", Self::Furnace => "Furnace",
         }
     }
     pub fn color(self, face: usize) -> Color {
@@ -39,7 +39,7 @@ impl Block {
             Self::Sand => (218,199,145),
             Self::Snow => (231,240,244),
             Self::Water => (46,116,179),
-            Self::CraftingTable => (155,106,58), Self::CoalOre => (80,83,85), Self::IronOre => (177,139,116), Self::GoldOre => (201,167,60), Self::DiamondOre => (72,190,191),
+            Self::CraftingTable => (155,106,58), Self::CoalOre => (80,83,85), Self::IronOre => (177,139,116), Self::GoldOre => (201,167,60), Self::DiamondOre => (72,190,191), Self::Furnace => (102,105,108),
         };
         Color::from_rgba(r,g,b,255)
     }

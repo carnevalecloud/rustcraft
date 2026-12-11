@@ -16,13 +16,14 @@ impl Player {
         self.yaw-=delta.x*2.6;
         self.pitch=(self.pitch+delta.y*2.0).clamp(-1.54,1.54);
     }
-    pub fn update(&mut self,w:&World,dt:f32,input:Vec2,jump:bool,sprint:bool,swim_up:bool,swim_down:bool) {
+    pub fn update(&mut self,w:&World,dt:f32,input:Vec2,jump:bool,sprint:bool,swim_up:bool,swim_down:bool)->f32 {
         let f=vec3(self.yaw.sin(),0.,-self.yaw.cos());
         let r=vec3(self.yaw.cos(),0.,self.yaw.sin());
         let wet=w.submerged(self.feet+Vec3::Y*0.8)||w.submerged(self.feet+Vec3::Y*0.2);
         let speed=if wet {3.0}else if sprint {7.0} else {4.6};
         let movement=(f*input.y+r*input.x).normalize_or_zero()*speed;
         if !wet && jump && self.grounded { self.velocity_y=7.0; self.grounded=false; }
+        let mut fall_damage=0.0f32;
         let steps=(dt/0.008).ceil().max(1.) as usize;
         let step=dt/steps as f32;
         for _ in 0..steps {
@@ -37,10 +38,12 @@ impl Player {
             let dy=self.velocity_y*step;
             self.grounded=false;
             if !self.move_axis(w,1,dy) {
+                if dy<0.&&!wet{fall_damage=fall_damage.max(((-self.velocity_y-11.)*0.65).max(0.));}
                 self.grounded=dy<0.;
                 self.velocity_y=0.;
             }
         }
+        fall_damage
     }
     fn move_axis(&mut self,w:&World,axis:usize,amount:f32)->bool {
         if amount.abs()<1e-8 { return true; }
