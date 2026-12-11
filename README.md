@@ -20,12 +20,14 @@ On Linux you may need your distribution's OpenGL/X11 development libraries. Run 
 - Space: jump / hold to swim upward
 - Left Ctrl: swim downward
 - Left Shift: sprint
-- Left click: break block
+- Left click: break block (hold in survival)
+- E: inventory and hand crafting in survival
+- Right click a crafting table, or open inventory within four blocks, for table recipes
 - Right click: place selected block
 - 1–8 or mouse wheel: select material
 - Escape: toggle pause menu (resume, save now, save and return, FOV and mouse sensitivity)
-- R: respawn (while playing)
-- T: advance the in-game clock by three hours
+- R: respawn (creative only)
+- T: advance the in-game clock by three hours (creative only)
 
 ## Prototype
 
@@ -46,4 +48,6 @@ On Linux you may need your distribution's OpenGL/X11 development libraries. Run 
 
 Create named worlds using numeric or text seeds, or leave the seed blank for a random seed. Load or delete worlds from the menu; deletion requires confirmation. Saves live under `worlds/` relative to the working directory. A versioned JSON file stores the seed, modified blocks, position, view direction, selected material, and time. The game autosaves every 15 seconds during play and saves on pause or explicit save-and-return. Close via the menu to avoid losing progress since the last autosave. Settings apply for the current app session. Saving uses a synced temporary file and rename; unsupported or damaged files cannot be loaded.
 
-This is an initial desktop prototype, not yet a survival game. The loader streams one new chunk per frame, retains a four-chunk radius, and remeshes neighbors when chunks load or unload. Unloaded space blocks movement until terrain arrives. Water is static and does not refill after block placement; river channels are terrain contours, not a hydrological simulation. The terrain generation algorithm changed in 0.4. Next milestones: inventory and crafting, mobile controls and browser build, lighting and creatures.
+## Survival prototype
+
+Choose Creative or Survival at world creation. Survival has 32 inventory slots (first eight are the hotbar), stack limits, direct resource collection, finite building materials, hand crafting and crafting tables. Craft wooden/stone pickaxes, axes and shovels. Tools have durability; ores require appropriate pickaxes. New worlds contain coal, iron, gold and diamond ore. Older worlds keep their original generator and creative mode; inventory and mode persist in version 2 saves. The current progression ends at stone tools; smelting and higher-tier tools, health, hunger, physical dropped-item entities and creatures are future work. The loader streams one new chunk per frame, retains a four-chunk radius, and remeshes neighbors when chunks load or unload. Unloaded space blocks movement until terrain arrives. Water is static and does not refill after block placement; river channels are terrain contours, not a hydrological simulation. The terrain generation algorithm changed in 0.4. Next milestones: survival health, creatures, smelting, mobile controls and browser build.

@@ -1,6 +1,7 @@
 use macroquad::prelude::*;
 use std::path::PathBuf;
 use crate::save;
+use crate::inventory::Mode;
 
 pub fn button(x:f32,y:f32,w:f32,h:f32,label:&str,enabled:bool)->bool {
     let (mx,my)=mouse_position();let hover=Rect::new(x,y,w,h).contains(vec2(mx,my));
@@ -22,14 +23,14 @@ fn field(x:f32,y:f32,w:f32,label:&str,value:&mut String,focused:bool,max:usize)-
     let (mx,my)=mouse_position();
     Rect::new(x,y,w,38.).contains(vec2(mx,my))&&is_mouse_button_pressed(MouseButton::Left)
 }
-pub enum Action{Create(String,u32),Load(PathBuf),Quit}
+pub enum Action{Create(String,u32,Mode),Load(PathBuf),Quit}
 pub struct Menu{
     entries:Vec<save::Entry>,selected:Option<usize>,page:usize,create:bool,confirm:bool,
-    name:String,seed:String,focus:u8,pub message:String,
+    name:String,seed:String,mode:Mode,focus:u8,pub message:String,
 }
 impl Menu{
     pub fn new()->Self{
-        let mut m=Self{entries:vec![],selected:None,page:0,create:false,confirm:false,name:"New World".into(),seed:String::new(),focus:0,message:String::new()};
+        let mut m=Self{entries:vec![],selected:None,page:0,create:false,confirm:false,name:"New World".into(),seed:String::new(),mode:Mode::Survival,focus:0,message:String::new()};
         m.refresh();m
     }
     pub fn refresh(&mut self){
@@ -41,15 +42,16 @@ impl Menu{
         let w=screen_width();let h=screen_height();let pw=(w-28.).min(620.).max(220.);
         let x=(w-pw)/2.;let mut y=(h*0.08).max(24.);
         draw_text("RUSTCRAFT",x,y+39.,52.,Color::from_rgba(208,239,183,255));
-        draw_text("VOXEL SANDBOX  /  0.5",x,y+66.,19.,LIGHTGRAY);y+=98.;
+        draw_text("VOXEL SANDBOX  /  0.6",x,y+66.,19.,LIGHTGRAY);y+=98.;
         if self.create{
             if field(x,y+15.,pw,"World name",&mut self.name,self.focus==0,48){self.focus=0;}
             if field(x,y+95.,pw,"Seed (number, text, or blank for random)",&mut self.seed,self.focus==1,64){self.focus=1;}
             if is_key_pressed(KeyCode::Tab){self.focus=1-self.focus;}
-            if button(x,y+150.,pw,42.,"Create world",!self.name.trim().is_empty()){
-                self.create=false;return Some(Action::Create(self.name.trim().into(),save::parse_seed(&self.seed)));
+            if button(x,y+145.,pw,34.,&format!("Mode: {} (click to change)",self.mode.label()),true){self.mode=if self.mode==Mode::Creative{Mode::Survival}else{Mode::Creative};}
+            if button(x,y+189.,pw,42.,"Create world",!self.name.trim().is_empty()){
+                self.create=false;return Some(Action::Create(self.name.trim().into(),save::parse_seed(&self.seed),self.mode));
             }
-            if button(x,y+200.,pw,38.,"Back",true)||is_key_pressed(KeyCode::Escape){self.create=false;}
+            if button(x,y+239.,pw,38.,"Back",true)||is_key_pressed(KeyCode::Escape){self.create=false;}
         }else{
             let rows=(((h-y-152.)/48.).floor() as usize).clamp(1,6);
             let max_page=self.entries.len().saturating_sub(1)/rows;self.page=self.page.min(max_page);
@@ -61,7 +63,7 @@ impl Menu{
                 draw_rectangle(x,yy,pw,43.,if chosen{Color::new(0.23,0.38,0.26,1.)}else{Color::new(0.10,0.15,0.18,1.)});
                 let mut title=e.name.clone();while measure_text(&title,None,21,1.).width>pw-22.&&!title.is_empty(){title.pop();}
                 draw_text(&title,x+10.,yy+20.,21,WHITE);
-                let subtitle=e.seed.map(|n|format!("Seed {}",n)).unwrap_or("Invalid or unsupported save".into());
+                let subtitle=e.seed.map(|n|format!("{} | Seed {}",e.mode.label(),n)).unwrap_or("Invalid or unsupported save".into());
                 draw_text(&subtitle,x+10.,yy+36.,15.,LIGHTGRAY);
                 let (mx,my)=mouse_position();
                 if Rect::new(x,yy,pw,43.).contains(vec2(mx,my))&&is_mouse_button_pressed(MouseButton::Left){self.selected=Some(i);self.confirm=false;}

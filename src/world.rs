@@ -13,7 +13,7 @@ pub fn distance(a:ChunkKey,b:ChunkKey)->i32 { (a.0-b.0).abs().max((a.1-b.1).abs(
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[repr(u8)]
-pub enum Block { Air, Grass, Dirt, Stone, Log, Leaves, Planks, Sand, Snow, Water }
+pub enum Block { Air, Grass, Dirt, Stone, Log, Leaves, Planks, Sand, Snow, Water, CraftingTable, CoalOre, IronOre, GoldOre, DiamondOre }
 
 pub const HOTBAR: [Block; 8] = [Block::Grass, Block::Dirt, Block::Stone, Block::Log, Block::Leaves, Block::Planks, Block::Sand, Block::Snow];
 
@@ -22,7 +22,7 @@ impl Block {
     pub fn name(self) -> &'static str {
         match self {
             Self::Air => "Air", Self::Grass => "Grass", Self::Dirt => "Dirt",
-            Self::Stone => "Stone", Self::Log => "Log", Self::Leaves => "Leaves", Self::Planks => "Planks", Self::Sand => "Sand", Self::Snow => "Snow", Self::Water => "Water",
+            Self::Stone => "Stone", Self::Log => "Log", Self::Leaves => "Leaves", Self::Planks => "Planks", Self::Sand => "Sand", Self::Snow => "Snow", Self::Water => "Water", Self::CraftingTable => "Crafting table", Self::CoalOre => "Coal ore", Self::IronOre => "Iron ore", Self::GoldOre => "Gold ore", Self::DiamondOre => "Diamond ore",
         }
     }
     pub fn color(self, face: usize) -> Color {
@@ -39,6 +39,7 @@ impl Block {
             Self::Sand => (218,199,145),
             Self::Snow => (231,240,244),
             Self::Water => (46,116,179),
+            Self::CraftingTable => (155,106,58), Self::CoalOre => (80,83,85), Self::IronOre => (177,139,116), Self::GoldOre => (201,167,60), Self::DiamondOre => (72,190,191),
         };
         Color::from_rgba(r,g,b,255)
     }
@@ -55,6 +56,7 @@ impl Chunk {
 
 pub struct World {
     seed:u32,
+    generator:u32,
     chunks:HashMap<ChunkKey,Chunk>,
     // Sparse modifications survive unloading, independently of generated terrain.
     edits:HashMap<ChunkKey,HashMap<IVec3,Block>>,
@@ -130,7 +132,8 @@ fn noise3(x:f32,y:f32,z:f32,seed:u32)->f32 {
     };
     layer(0)*(1.-v)+layer(1)*v
 }
-fn make_chunk(key:ChunkKey,seed:u32)->Chunk {
+fn make_chunk(key:ChunkKey,seed:u32)->Chunk {make_versioned_chunk(key,seed,6)}
+fn make_versioned_chunk(key:ChunkKey,seed:u32,generator:u32)->Chunk {
     let mut c=Chunk::empty();
     let (x0,z0)=(key.0*CHUNK,key.1*CHUNK);
     for z in z0..z0+CHUNK { for x in x0..x0+CHUNK {
@@ -144,6 +147,14 @@ fn make_chunk(key:ChunkKey,seed:u32)->Chunk {
                 if (a-0.5).abs()<0.105 && b>0.53 { continue; }
             }
             let b=if y==h {top} else if y>=h-3 {if top==Block::Sand {Block::Sand}else{Block::Dirt}}else{Block::Stone};
+            let b=if generator>=6 && b==Block::Stone && y>0 {
+                let n=hash(x.div_euclid(2),z.div_euclid(2),seed.wrapping_add((y.div_euclid(2) as u32).wrapping_mul(7919)));
+                if y<12 && n%211==0 {Block::DiamondOre}
+                else if y<21 && n%89==0 {Block::GoldOre}
+                else if y<42 && n%29==0 {Block::IronOre}
+                else if n%17==0 {Block::CoalOre}
+                else{b}
+            }else{b};
             c.set(ivec3(x,y,z),b);
         }
         for y in h+1..=SEA_LEVEL {c.set(ivec3(x,y,z),Block::Water);}
@@ -173,11 +184,12 @@ fn make_chunk(key:ChunkKey,seed:u32)->Chunk {
 
 impl World {
     pub fn seed(&self)->u32 {self.seed}
+    pub fn generator(&self)->u32 {self.generator}
     pub fn edits(&self)->impl Iterator<Item=(IVec3,Block)>+'_ {
         self.edits.values().flat_map(|chunk|chunk.iter().map(|(&p,&b)|(p,b)))
     }
-    pub fn restore(seed:u32,edits:impl IntoIterator<Item=(IVec3,Block)>,center:ChunkKey)->Self {
-        let mut w=Self{seed,..Self::empty()};
+    pub fn restore(seed:u32,generator:u32,edits:impl IntoIterator<Item=(IVec3,Block)>,center:ChunkKey)->Self {
+        let mut w=Self{seed,generator,..Self::empty()};
         for (p,b) in edits {
             if Self::inside(p){w.edits.entry(chunk_key(p.x,p.z)).or_default().insert(p,b);}
         }
@@ -185,7 +197,7 @@ impl World {
         w
     }
     pub fn empty()->Self {
-        Self{seed:0,chunks:HashMap::new(),edits:HashMap::new()}
+        Self{seed:0,generator:6,chunks:HashMap::new(),edits:HashMap::new()}
     }
     pub fn generate(seed:u32)->Self {
         let mut w=Self{seed,..Self::empty()};
@@ -194,7 +206,7 @@ impl World {
     }
     fn load(&mut self,key:ChunkKey)->bool {
         if self.chunks.contains_key(&key) {return false;}
-        let mut chunk=make_chunk(key,self.seed);
+        let mut chunk=make_versioned_chunk(key,self.seed,self.generator);
         if let Some(edits)=self.edits.get(&key) {for (&p,&b) in edits {chunk.set(p,b);}}
         self.chunks.insert(key,chunk);
         true
