@@ -58,7 +58,8 @@ cargo run --release
 - Baked local skylight exposure from roofs and leaf canopies, updated when chunks or nearby blocks change; dark caves and brighter open terrain
 - Water Fresnel-style grazing-angle reflections and animated sun highlights (no screen-space reflections)
 - Lighting is a local exposure approximation, not a propagated voxel light field or dynamic cast-shadow map
-- A 12-minute day/night cycle; time pauses with the game
+- A 12-minute day/night cycle with a gradient sky, softly glowing sun, moon, procedural stars and moving layered voxel-style clouds; time and cloud motion pause with the game
+- Sky is rendered in a separate depth-free shader before terrain; sky colors blend into the distant fog. Clouds are procedural visual layers, not physical world blocks, and a simple celestial fallback is available if the sky shader cannot load.
 - Sea-level oceans, inland basins, lowland river-like channels, sandy beaches and a dry spawn
 - Separate alpha-blended water mesh pass, animated surface shading and underwater fog
 - Water is non-solid; swimming, diving, and building into water are supported

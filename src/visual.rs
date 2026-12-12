@@ -157,10 +157,121 @@ fn terrain_material(water:bool)->Option<Material> {
         ..Default::default()
     }).map_err(|e|eprintln!("Terrain shader unavailable: {:?}",e)).ok()
 }
-pub struct Atmosphere { material:Option<Material>, water:Option<Material>, pub time:f32 }
+// Draw the sky first, from inside a camera-centered cube. Its shader never
+// writes depth, so the entire voxel world can occlude clouds and celestial bodies.
+const SKY_VERTEX:&str=r#"#version 100
+attribute vec3 position;
+uniform mat4 Model;
+uniform mat4 Projection;
+uniform highp vec3 Eye;
+varying highp vec3 ray;
+void main(){
+    vec4 p=Model*vec4(position,1.0);
+    ray=p.xyz-Eye;
+    gl_Position=Projection*p;
+}
+"#;
+const SKY_FRAGMENT:&str=r#"#version 100
+precision highp float;
+varying highp vec3 ray;
+uniform vec3 Eye;
+uniform vec3 HorizonColor;
+uniform vec3 ZenithColor;
+uniform vec3 SunDirection;
+uniform float Day;
+uniform float Twilight;
+uniform float CloudClock;
+float rand2(vec2 p){
+    vec3 q=fract(vec3(p.xyx)*0.1031);
+    q+=dot(q,q.yzx+33.33);
+    return fract((q.x+q.y)*q.z);
+}
+float noise2(vec2 p){
+    vec2 i=floor(p);vec2 f=fract(p);f=f*f*(3.0-2.0*f);
+    return mix(mix(rand2(i),rand2(i+vec2(1.0,0.0)),f.x),
+               mix(rand2(i+vec2(0.0,1.0)),rand2(i+vec2(1.0,1.0)),f.x),f.y);
+}
+float cloud_field(vec2 p){
+    // Quantized cells create blocky cloud outlines instead of blurry white noise.
+    vec2 q=floor(p/6.0)*6.0+3.0;
+    return noise2(q/145.0)*0.72+noise2(q/43.0)*0.28;
+}
+void main(){
+    vec3 d=normalize(ray);
+    float elevation=max(d.y,0.0);
+    vec3 col=mix(HorizonColor,ZenithColor,pow(elevation,0.55));
+    float sun_dot=clamp(dot(d,SunDirection),-1.0,1.0);
+    float sun_visible=smoothstep(-0.055,0.065,SunDirection.y);
+    float warm=1.0-smoothstep(0.03,0.65,SunDirection.y);
+    vec3 solar=mix(vec3(1.0,0.93,0.70),vec3(1.0,0.47,0.15),warm);
+    float horizon_band=exp(-elevation*6.0);
+    col+=solar*pow(max(sun_dot,0.0),9.0)*horizon_band*Twilight*0.22;
+    // Broad atmospheric glow plus a smaller soft halo and a sharp solar disc.
+    float halo=pow(max(sun_dot,0.0),95.0)*0.16;
+    float glow=pow(max(sun_dot,0.0),1200.0)*0.30;
+    float disc=smoothstep(0.9990,0.99965,sun_dot);
+    col+=solar*(halo+glow)*sun_visible;
+    col=mix(col,solar*1.14,disc*sun_visible);
+    // Stable star directions, fading in as the sky darkens.
+    vec2 st=vec2(atan(d.z,d.x)/6.2831853+0.5,asin(clamp(d.y,-1.0,1.0))/3.1415926+0.5)*vec2(520.0,260.0);
+    vec2 si=floor(st);
+    float h=rand2(si);
+    vec2 center=vec2(rand2(si+17.1),rand2(si+59.2))*0.55+0.225;
+    float star=(1.0-smoothstep(0.035,0.13,length(fract(st)-center)))*step(0.984,h);
+    col+=vec3(0.78,0.86,1.0)*star*(1.0-Day)*(1.0-Day)*smoothstep(0.01,0.25,elevation)*(0.65+0.35*sin(CloudClock*0.65+h*55.0));
+    vec3 moon_dir=-SunDirection;
+    float moon_dot=dot(d,moon_dir);
+    float moon_visibility=smoothstep(-0.05,0.08,moon_dir.y);
+    float moon_disc=smoothstep(0.99935,0.99975,moon_dot);
+    vec3 moon=vec3(0.79,0.86,0.98);
+    col+=moon*pow(max(moon_dot,0.0),350.0)*0.11*moon_visibility;
+    col=mix(col,moon,moon_disc*moon_visibility);
+    // Three horizontal slices form a cheap stylized cloud slab, with darker
+    // undersides and warmer sun-facing edges. These are sky visuals, not blocks.
+    if(d.y>0.018 && Eye.y<112.0){
+        float near_t=(112.0-Eye.y)/d.y;
+        float fade=1.0-smoothstep(1000.0,2400.0,near_t);
+        if(fade>0.001){
+            vec2 wind=vec2(CloudClock*0.85,CloudClock*0.28);
+            vec2 base=Eye.xz+d.xz*near_t-wind;
+            float lower=cloud_field(base);
+            float middle=cloud_field(base+d.xz*(4.0/d.y));
+            float upper=cloud_field(base+d.xz*(8.0/d.y));
+            float a0=smoothstep(0.54,0.57,lower);
+            float a1=smoothstep(0.57,0.60,middle);
+            float a2=smoothstep(0.60,0.63,upper);
+            float coverage=max(a0,max(a1,a2));
+            float edge=clamp((lower-cloud_field(base+SunDirection.xz*12.0))*3.5+0.5,0.0,1.0);
+            vec3 cloud_night=vec3(0.095,0.12,0.21);
+            vec3 cloud_day=mix(vec3(0.68,0.75,0.83),vec3(0.98,0.98,0.94),edge);
+            vec3 cloud=mix(cloud_night,cloud_day,Day);
+            cloud=mix(cloud,vec3(0.98,0.58,0.35),Twilight*(0.35+edge*0.40));
+            cloud*=0.86+0.14*max(a1,a2);
+            col=mix(col,cloud,coverage*fade*0.96);
+        }
+    }
+    gl_FragColor=vec4(clamp(col,0.0,1.0),1.0);
+}
+"#;
+fn sky_material()->Option<Material>{
+    load_material(ShaderSource::Glsl{vertex:SKY_VERTEX,fragment:SKY_FRAGMENT},MaterialParams{
+        pipeline_params:PipelineParams{depth_write:false,depth_test:Comparison::Always,..Default::default()},
+        uniforms:vec![
+            UniformDesc::new("Eye",UniformType::Float3),
+            UniformDesc::new("HorizonColor",UniformType::Float3),
+            UniformDesc::new("ZenithColor",UniformType::Float3),
+            UniformDesc::new("SunDirection",UniformType::Float3),
+            UniformDesc::new("Day",UniformType::Float1),
+            UniformDesc::new("Twilight",UniformType::Float1),
+            UniformDesc::new("CloudClock",UniformType::Float1)
+        ],
+        ..Default::default()
+    }).map_err(|e|eprintln!("Sky shader unavailable: {:?}",e)).ok()
+}
+pub struct Atmosphere { material:Option<Material>, water:Option<Material>, sky_material:Option<Material>, cloud_clock:f32, pub time:f32 }
 impl Atmosphere {
-    pub fn new()->Self {Self{material:terrain_material(false),water:terrain_material(true),time:0.27}}
-    pub fn advance(&mut self,dt:f32){self.time=(self.time+dt/720.).rem_euclid(1.);}
+    pub fn new()->Self {Self{material:terrain_material(false),water:terrain_material(true),sky_material:sky_material(),cloud_clock:0.,time:0.27}}
+    pub fn advance(&mut self,dt:f32){self.time=(self.time+dt/720.).rem_euclid(1.);self.cloud_clock+=dt;}
     pub fn angle(&self)->f32{(self.time-0.25)*std::f32::consts::TAU}
     pub fn sun_direction(&self)->Vec3 {
         let a=self.angle();vec3(a.sin(),a.cos(),-0.30).normalize()
@@ -168,13 +279,18 @@ impl Atmosphere {
     pub fn daylight(&self)->f32 {
         ((self.angle().cos()+0.10)/0.45).clamp(0.,1.)
     }
+    fn twilight(&self)->f32{(1.-self.sun_direction().y.abs()*3.5).clamp(0.,1.)}
+    fn sky_palette(&self)->(Vec3,Vec3){
+        let day=self.daylight();let twilight=self.twilight();
+        let horizon=vec3(0.035,0.049,0.105).lerp(vec3(0.68,0.81,0.92),day)
+            .lerp(vec3(0.84,0.39,0.20),twilight*0.68);
+        let zenith=vec3(0.008,0.016,0.048).lerp(vec3(0.18,0.47,0.81),day)
+            .lerp(vec3(0.20,0.16,0.32),twilight*0.5);
+        (horizon,zenith)
+    }
     pub fn sky(&self)->Color {
-        let day=self.daylight();
-        let twilight=(1.-self.angle().cos().abs()*3.5).clamp(0.,1.);
-        let night=vec3(0.025,0.038,0.09);
-        let noon=vec3(0.49,0.70,0.90);
-        let sky=night.lerp(noon,day).lerp(vec3(0.80,0.42,0.27),twilight*0.62);
-        Color::new(sky.x,sky.y,sky.z,1.)
+        let (horizon,_)=self.sky_palette();
+        Color::new(horizon.x,horizon.y,horizon.z,1.)
     }
     pub fn label(&self)->String {
         let minutes=((self.time*1440.+360.) as u32)%1440;
@@ -206,6 +322,23 @@ impl Atmosphere {
     }
     pub fn end(&self){gl_use_default_material();}
     pub fn celestial(&self,eye:Vec3,range:f32) {
+        if let Some(m)=&self.sky_material{
+            let (horizon,zenith)=self.sky_palette();
+            m.set_uniform("Eye",eye);
+            m.set_uniform("HorizonColor",horizon);
+            m.set_uniform("ZenithColor",zenith);
+            m.set_uniform("SunDirection",self.sun_direction());
+            m.set_uniform("Day",self.daylight());
+            m.set_uniform("Twilight",self.twilight());
+            m.set_uniform("CloudClock",self.cloud_clock);
+            gl_use_material(m);
+            // All cube faces fit well inside the far clip; opaque terrain is
+            // rendered afterwards with its own depth-writing material.
+            draw_cube(eye,Vec3::splat(range*2.0),None,WHITE);
+            gl_use_default_material();
+            return;
+        }
+        // Older drivers retain a simple sun, moon and star fallback.
         let distance=range*1.5;let scale=distance/110.;
         let dir=self.sun_direction();
         if dir.y>0. {draw_cube(eye+dir*distance,Vec3::splat(7.*scale),None,Color::new(1.,0.92,0.65,1.));}
