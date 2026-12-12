@@ -297,6 +297,7 @@ fn make_versioned_chunk(key:ChunkKey,seed:u32,generator:u32)->Chunk {
 impl World {
     pub fn seed(&self)->u32 {self.seed}
     pub fn generator(&self)->u32 {self.generator}
+    pub fn smooth(&self)->bool{self.generator>=9}
     pub fn edits(&self)->impl Iterator<Item=(IVec3,Block)>+'_ {
         self.edits.values().flat_map(|chunk|chunk.iter().map(|(&p,&b)|(p,b)))
     }
@@ -311,8 +312,9 @@ impl World {
     pub fn empty()->Self {
         Self{seed:0,generator:8,chunks:HashMap::new(),edits:HashMap::new()}
     }
-    pub fn generate(seed:u32)->Self {
-        let mut w=Self{seed,..Self::empty()};
+    pub fn generate(seed:u32)->Self {Self::generate_style(seed,false)}
+    pub fn generate_style(seed:u32,smooth:bool)->Self {
+        let mut w=Self{seed,generator:if smooth{9}else{8},..Self::empty()};
         w.ensure_near((0,0));
         w
     }
@@ -376,6 +378,7 @@ impl World {
 pub struct Hit { pub block: IVec3, pub normal: IVec3 }
 
 pub fn raycast(w: &World, origin: Vec3, direction: Vec3, reach: f32) -> Option<Hit> {
+    if w.smooth(){return crate::terrain::pick(w,origin,direction,reach);}
     if direction.length_squared()<1e-10 { return None; }
     let d=direction.normalize();
     let mut p=origin.floor().as_ivec3();

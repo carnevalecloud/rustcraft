@@ -23,14 +23,14 @@ fn field(x:f32,y:f32,w:f32,label:&str,value:&mut String,focused:bool,max:usize)-
     let (mx,my)=mouse_position();
     Rect::new(x,y,w,38.).contains(vec2(mx,my))&&is_mouse_button_pressed(MouseButton::Left)
 }
-pub enum Action{Create(String,u32,Mode),Load(PathBuf),Graphics,Quit}
+pub enum Action{Create(String,u32,Mode,bool),Load(PathBuf),Graphics,Quit}
 pub struct Menu{
     entries:Vec<save::Entry>,selected:Option<usize>,page:usize,create:bool,confirm:bool,
-    name:String,seed:String,mode:Mode,focus:u8,pub message:String,
+    name:String,seed:String,mode:Mode,smooth:bool,focus:u8,pub message:String,
 }
 impl Menu{
     pub fn new()->Self{
-        let mut m=Self{entries:vec![],selected:None,page:0,create:false,confirm:false,name:"New World".into(),seed:String::new(),mode:Mode::Survival,focus:0,message:String::new()};
+        let mut m=Self{entries:vec![],selected:None,page:0,create:false,confirm:false,name:"New World".into(),seed:String::new(),mode:Mode::Survival,smooth:true,focus:0,message:String::new()};
         m.refresh();m
     }
     pub fn refresh(&mut self){
@@ -42,16 +42,17 @@ impl Menu{
         let w=screen_width();let h=screen_height();let pw=(w-28.).min(620.).max(220.);
         let x=(w-pw)/2.;let mut y=(h*0.08).max(24.);
         draw_text("RUSTCRAFT",x,y+39.,52.,Color::from_rgba(208,239,183,255));
-        draw_text("VOXEL SANDBOX  /  0.8.0",x,y+66.,19.,LIGHTGRAY);y+=98.;
+        draw_text("VOXEL SANDBOX  /  0.9.0",x,y+66.,19.,LIGHTGRAY);y+=98.;
         if self.create{
             if field(x,y+15.,pw,"World name",&mut self.name,self.focus==0,48){self.focus=0;}
             if field(x,y+95.,pw,"Seed (number, text, or blank for random)",&mut self.seed,self.focus==1,64){self.focus=1;}
             if is_key_pressed(KeyCode::Tab){self.focus=1-self.focus;}
             if button(x,y+145.,pw,34.,&format!("Mode: {} (click to change)",self.mode.label()),true){self.mode=if self.mode==Mode::Creative{Mode::Survival}else{Mode::Creative};}
-            if button(x,y+189.,pw,42.,"Create world",!self.name.trim().is_empty()){
-                self.create=false;return Some(Action::Create(self.name.trim().into(),save::parse_seed(&self.seed),self.mode));
+            if button(x,y+188.,pw,34.,if self.smooth{"Terrain: Smooth (experimental)"}else{"Terrain: Classic blocks"},true){self.smooth=!self.smooth;}
+            if button(x,y+232.,pw,42.,"Create world",!self.name.trim().is_empty()){
+                self.create=false;return Some(Action::Create(self.name.trim().into(),save::parse_seed(&self.seed),self.mode,self.smooth));
             }
-            if button(x,y+239.,pw,38.,"Back",true)||is_key_pressed(KeyCode::Escape){self.create=false;}
+            if button(x,y+282.,pw,38.,"Back",true)||is_key_pressed(KeyCode::Escape){self.create=false;}
         }else{
             let rows=(((h-y-152.)/48.).floor() as usize).clamp(1,6);
             let max_page=self.entries.len().saturating_sub(1)/rows;self.page=self.page.min(max_page);

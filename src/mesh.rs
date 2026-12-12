@@ -297,11 +297,33 @@ impl ChunkMeshes {
         let mut mesh=empty_mesh(&self.atlas.texture);
         let mut water_result=Vec::new();let mut water_mesh=empty_mesh(&self.atlas.texture);
         let sky=SkyColumns::new(w,cx,cz);
+        if w.smooth(){
+            // Cache corner samples in a padded grid; every cell has one owner.
+            let x0=cx*CHUNK;let z0=cz*CHUNK;
+            for z in z0..z0+CHUNK{for x in x0..x0+CHUNK{for y in 0..HEIGHT{
+                let p=ivec3(x,y,z);
+                let blocks=std::array::from_fn(|i|w.get(p+crate::terrain::offset(i)));
+                crate::terrain::polygonize(w,p,blocks,|tri|{
+                    if mesh.indices.len()+3>MAX_FACES*6{result.push(std::mem::replace(&mut mesh,empty_mesh(&self.atlas.texture)));}
+                    let base=mesh.vertices.len() as u16;
+                    let avg=(tri.vertices[0].normal+tri.vertices[1].normal+tri.vertices[2].normal).normalize_or_zero();
+                    let face=if avg.y.abs()>=avg.x.abs().max(avg.z.abs()){if avg.y>0.{2}else{3}}else if avg.x.abs()>avg.z.abs(){if avg.x>0.{0}else{1}}else if avg.z>0.{4}else{5};
+                    for (i,v) in tri.vertices.iter().enumerate(){
+                        let q=(v.pos+v.normal*0.18).floor().as_ivec3();
+                        let uv=Atlas::uv(tri.material,face,i);
+                        let mut vertex=Vertex::new(v.pos.x,v.pos.y,v.pos.z,uv.x,uv.y,WHITE);
+                        vertex.normal=vec4(v.normal.x,v.normal.y,v.normal.z,sky.exposure(q));
+                        mesh.vertices.push(vertex);
+                    }
+                    mesh.indices.extend_from_slice(&[base,base+1,base+2]);
+                });
+            }}}
+        }
         for z in cz*CHUNK..(cz+1)*CHUNK {
             for x in cx*CHUNK..(cx+1)*CHUNK {
                 for y in 0..HEIGHT {
                     let p=ivec3(x,y,z); let block=w.get(p);
-                    if block==Block::Air { continue; }
+                    if block==Block::Air||(w.smooth()&&crate::terrain::natural(block)) { continue; }
                     for (f,(n,corners,shade)) in FACES.iter().enumerate() {
                         if y==0 && f==3 { continue; }
                         let outside=p+ivec3(n[0],n[1],n[2]);
@@ -323,7 +345,7 @@ impl ChunkMeshes {
                             water_mesh.indices.extend_from_slice(&[base,base+1,base+2,base,base+2,base+3]);
                             continue;
                         }
-                        if adjacent.is_solid() {continue;}
+                        if adjacent.is_solid()&&!(w.smooth()&&crate::terrain::natural(adjacent)){continue;}
                         let exposure=sky.exposure(outside);
                         if mesh.indices.len()>=MAX_FACES*6 {
                             result.push(std::mem::replace(&mut mesh,empty_mesh(&self.atlas.texture)));

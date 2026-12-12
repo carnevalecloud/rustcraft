@@ -12,6 +12,10 @@ cargo run --release
 
 On Linux you may need your distribution's OpenGL/X11 development libraries. Run `cargo test` for world generation, meshing-independent ray traversal, and collision tests.
 
+## Experimental smooth terrain
+
+New worlds can select Smooth (experimental, default) or Classic blocks. Smooth worlds (generator 9) keep the editable voxel grid but triangulate its continuous piecewise-linear density field using six tetrahedra per cell. Natural materials form continuous slopes and rounded cave walls; manufactured blocks, logs and foliage remain cubes. Mining and placement edit the same grid; ray picking samples the density field and movement uses sampled body collision plus slope stepping. Older worlds retain their original generator. Current limitations: binary density samples, approximate sampled collision and target selection, block-sized excavation, individual triangle textures rather than material blending, and the existing stepped distant terrain proxies. This is not yet a full 7 Days to Die-style terrain engine.
+
 ## Graphics settings
 
 Open Graphics from the world menu or pause screen. Low, Medium, High and Ultra presets set render distance, MSAA, shading, vertex ambient shading, atmospheric sky, cloud quality, water highlights and fog. High is the default (1280 blocks and 4× MSAA); Ultra extends to 2048 blocks and requests 8× MSAA. Individual controls create a custom preset. Save & back (or Escape) stores settings in `rustcraft-graphics.json` in the working directory. All settings except MSAA apply live; MSAA is allocated on startup. An environment override takes precedence if set. Basic shading avoids directional/exposure calculations in the final color; disabling ambient occlusion also disables baked vertex tint. Clouds require the atmospheric sky. Water effects are approximate highlights, not scene reflections.

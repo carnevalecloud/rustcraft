@@ -8,6 +8,7 @@ mod menu;
 mod inventory;
 mod survival;
 mod graphics;
+mod terrain;
 use graphics::Graphics;
 use inventory::{Session,Item};
 use std::path::PathBuf;
@@ -40,10 +41,10 @@ async fn main() {
         match menu.draw(){
             Some(menu::Action::Graphics)=>{graphics_open=true;graphics_message.clear();}
             Some(menu::Action::Quit)=>break,
-            Some(menu::Action::Create(name,seed,mode))=>{
+            Some(menu::Action::Create(name,seed,mode,smooth))=>{
                 match save::new_path(){
                     Ok(path)=>{
-                        let w=World::generate(seed);let p=Player::new(&w);
+                        let w=World::generate_style(seed,smooth);let p=Player::new(&w);
                         let session=Session::new(mode);
                         let data=save::Save::capture(&name,&w,&p,0.27,0,&session);
                         match save::write(&path,&data){

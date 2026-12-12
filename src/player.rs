@@ -49,6 +49,14 @@ impl Player {
         if amount.abs()<1e-8 { return true; }
         let mut p=self.feet; p[axis]+=amount;
         if !collides(w,p) { self.feet=p; return true; }
+        // Walk uphill on the continuous field; never step through full walls.
+        if w.smooth()&&axis!=1&&self.velocity_y<=0.&&collides(w,self.feet-Vec3::Y*0.07){
+            for rise in [0.06,0.12,0.20,0.30]{
+                let raised=self.feet+Vec3::Y*rise;
+                let mut candidate=raised;candidate[axis]+=amount;
+                if !collides(w,raised)&&!collides(w,candidate){self.feet=candidate;return true;}
+            }
+        }
         // Move to the nearest safe point rather than hovering above surfaces.
         let mut lo=0.; let mut hi=1.;
         for _ in 0..10 {
@@ -71,8 +79,16 @@ pub fn collides(w:&World,feet:Vec3)->bool {
     let max=(feet+vec3(RADIUS,BODY,RADIUS)).floor().as_ivec3();
     for z in min.z..=max.z { for y in min.y..=max.y { for x in min.x..=max.x {
         let p=ivec3(x,y,z);
-        if w.solid(p)&&overlaps(feet,p) { return true; }
+        if w.solid(p)&&overlaps(feet,p)&&(!w.smooth()||!crate::terrain::natural(w.get(p))) { return true; }
     }}}
+    if w.smooth(){
+        // Sample the same piecewise-linear density used by the visible mesh.
+        // A dense body grid prevents the player from entering most sloped walls.
+        for x in [-RADIUS,0.,RADIUS]{for z in [-RADIUS,0.,RADIUS]{for i in 0..=7{
+            let y=0.002+(BODY-0.004)*i as f32/7.;
+            if crate::terrain::sample(w,feet+vec3(x,y,z))>0.002{return true;}
+        }}}
+    }
     false
 }
 
