@@ -69,8 +69,8 @@ fn lod_mesh(key:ChunkKey,seed:u32,atlas:&Atlas)->Mesh{
     mesh
 }
 fn in_view_radius(key:ChunkKey,center:ChunkKey,radius:i32)->bool{
-    let dx=key.0-center.0;let dz=key.1-center.1;
-    dx*dx+dz*dz<=(radius+2)*(radius+2)
+    let dx=key.0 as i64-center.0 as i64;let dz=key.1 as i64-center.1 as i64;
+    let r=radius as i64+2;dx.abs()<=r&&dz.abs()<=r&&dx*dx+dz*dz<=r*r
 }
 fn potentially_visible(key:ChunkKey,eye:Vec3,dir:Vec3,range:f32)->bool{
     // Conservative bounding sphere around the entire height of a chunk.
@@ -210,6 +210,6 @@ impl ChunkMeshes {
 #[cfg(test)]
 mod lod_tests{
     use super::*;
-    #[test] fn radius_is_radial(){assert!(in_view_radius((20,0),(0,0),20));assert!(!in_view_radius((20,20),(0,0),20));assert!(in_view_radius((-20,0),(0,0),20));}
+    #[test] fn radius_is_radial(){assert!(in_view_radius((20,0),(0,0),20));assert!(!in_view_radius((20,20),(0,0),20));assert!(in_view_radius((-20,0),(0,0),20));assert!(!in_view_radius((625000,625000),(0,0),20));}
     #[test] fn sample_is_deterministic(){assert_eq!(lod_height(-4,0,42),lod_height(-4,0,42));assert!(lod_height(0,0,42).0>SEA_LEVEL as f32);}
 }
