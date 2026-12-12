@@ -258,6 +258,7 @@ impl ChunkMeshes {
                             let above=w.get(p+IVec3::Y);
                             let neighbor=p+ivec3(n[0],n[1],n[2]);
                             if !water_face_visible(f,adjacent,w.loaded(crate::world::chunk_key(neighbor.x,neighbor.z))){continue;}
+                            let exposure=sky.exposure(outside);
                             if water_mesh.indices.len()>=MAX_FACES*6 {
                                 water_result.push(std::mem::replace(&mut water_mesh,empty_mesh(&self.atlas.texture)));
                             }
@@ -265,12 +266,13 @@ impl ChunkMeshes {
                             for (i,v) in corners.iter().enumerate(){
                                 let uv=Atlas::uv(block,f,i);
                                 let height=if above==Block::Water{v[1]}else{v[1]*WATER_SURFACE};
-                                water_mesh.vertices.push(lit_vertex(x as f32+v[0],y as f32+height,z as f32+v[2],uv,Color::new(*shade,*shade,*shade,0.64),*n,sky.exposure(outside)));
+                                water_mesh.vertices.push(lit_vertex(x as f32+v[0],y as f32+height,z as f32+v[2],uv,Color::new(*shade,*shade,*shade,0.64),*n,exposure));
                             }
                             water_mesh.indices.extend_from_slice(&[base,base+1,base+2,base,base+2,base+3]);
                             continue;
                         }
                         if adjacent.is_solid() {continue;}
+                        let exposure=sky.exposure(outside);
                         if mesh.indices.len()>=MAX_FACES*6 {
                             result.push(std::mem::replace(&mut mesh,empty_mesh(&self.atlas.texture)));
                         }
@@ -281,7 +283,7 @@ impl ChunkMeshes {
                             occ[i]=ao(w,p,ivec3(n[0],n[1],n[2]),*v);
                             let s=(0.70+0.30* *shade)*variance*[1.,0.86,0.66,0.44][occ[i] as usize];
                             let uv=Atlas::uv(block,f,i);
-                            mesh.vertices.push(lit_vertex(x as f32+v[0],y as f32+v[1],z as f32+v[2],uv,Color::new(s,s,s,1.),*n,sky.exposure(outside)));
+                            mesh.vertices.push(lit_vertex(x as f32+v[0],y as f32+v[1],z as f32+v[2],uv,Color::new(s,s,s,1.),*n,exposure));
                         }
                         if occ[0]+occ[2]>occ[1]+occ[3] {
                             mesh.indices.extend_from_slice(&[base,base+1,base+3,base+1,base+2,base+3]);
@@ -300,8 +302,8 @@ impl ChunkMeshes {
     pub fn changed(&mut self,w:&World,p:IVec3) {
         let cx=p.x.div_euclid(CHUNK); let cz=p.z.div_euclid(CHUNK);
         let lx=p.x.rem_euclid(CHUNK);let lz=p.z.rem_euclid(CHUNK);
-        let dx=if lx==0 {-1}else if lx==CHUNK-1 {1}else{0};
-        let dz=if lz==0 {-1}else if lz==CHUNK-1 {1}else{0};
+        let dx=if lx<SKY_PAD {-1}else if lx>=CHUNK-SKY_PAD {1}else{0};
+        let dz=if lz<SKY_PAD {-1}else if lz>=CHUNK-SKY_PAD {1}else{0};
         for x in [0,dx].into_iter().collect::<HashSet<_>>() {
             for z in [0,dz].into_iter().collect::<HashSet<_>>() {self.rebuild(w,cx+x,cz+z);}
         }
