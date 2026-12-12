@@ -35,6 +35,54 @@ fn ao(w:&World,p:IVec3,n:IVec3,v:[f32;3])->u8 {
     if a&&b {3}else{a as u8+b as u8+c as u8}
 }
 
+// Keep a small height cache around each detailed chunk. Opaque roofs block
+// skylight, while leaf canopies soften it. This is an exposure approximation,
+// not propagated light or a shadow map.
+const SKY_PAD:i32=2;
+const SKY_WIDTH:i32=CHUNK+SKY_PAD*2;
+struct SkyColumns{origin:IVec2,opaque:Vec<i32>,canopy:Vec<i32>}
+impl SkyColumns{
+    fn new(w:&World,cx:i32,cz:i32)->Self{
+        let origin=ivec2(cx*CHUNK-SKY_PAD,cz*CHUNK-SKY_PAD);
+        let mut opaque=vec![-1;(SKY_WIDTH*SKY_WIDTH) as usize];
+        let mut canopy=opaque.clone();
+        for z in 0..SKY_WIDTH{for x in 0..SKY_WIDTH{
+            let wx=origin.x+x;let wz=origin.y+z;
+            let i=(x+z*SKY_WIDTH) as usize;
+            if !w.loaded(crate::world::chunk_key(wx,wz)){
+                opaque[i]=terrain_height(wx,wz,w.seed());continue;
+            }
+            for y in (0..HEIGHT).rev(){
+                let b=w.get(ivec3(wx,y,wz));
+                if b==Block::Leaves{canopy[i]=canopy[i].max(y);}
+                else if b.is_solid(){opaque[i]=y;break;}
+            }
+        }}
+        Self{origin,opaque,canopy}
+    }
+    fn at(&self,p:IVec3)->f32{
+        let x=p.x-self.origin.x;let z=p.z-self.origin.y;
+        if x<0||x>=SKY_WIDTH||z<0||z>=SKY_WIDTH{return 1.;}
+        let i=(x+z*SKY_WIDTH) as usize;
+        if p.y<=self.opaque[i]{0.035}
+        else if p.y<=self.canopy[i]{0.52}
+        else{1.}
+    }
+    fn exposure(&self,p:IVec3)->f32{
+        // Neighboring open columns supply a little reflected daylight at cave mouths.
+        let center=self.at(p);
+        let sides=[IVec3::X,-IVec3::X,IVec3::Z,-IVec3::Z];
+        let around=sides.iter().map(|&d|self.at(p+d)).sum::<f32>()*0.25;
+        (center*0.82+around*0.18).clamp(0.035,1.)
+    }
+}
+fn lit_vertex(x:f32,y:f32,z:f32,uv:Vec2,tint:Color,n:[i32;3],sky:f32)->Vertex{
+    let mut vertex=Vertex::new(x,y,z,uv.x,uv.y,tint);
+    // Macroquad exposes a Float4 normal attribute; w carries baked sky exposure.
+    vertex.normal=vec4(n[0] as f32,n[1] as f32,n[2] as f32,sky);
+    vertex
+}
+
 // Distant terrain is a coarse heightfield, not a full voxel simulation.
 // Four-block near samples and eight-block far samples keep the horizon inexpensive.
 const LOD_STEP:i32=4;
@@ -91,7 +139,7 @@ fn lod_meshes(key:ChunkKey,span:i32,seed:u32,atlas:&Atlas)->Vec<Mesh>{
                     for (j,v) in corners.iter().enumerate(){
                         let uv=Atlas::uv(material,f,j);
                         let y=if f==2{top}else{bottom+(top-bottom)*v[1]};
-                        mesh.vertices.push(Vertex::new(xx as f32+v[0]*width as f32,y,zz as f32+v[2]*depth as f32,uv.x,uv.y,Color::new(s,s,s,1.)));
+                        mesh.vertices.push(lit_vertex(xx as f32+v[0]*width as f32,y,zz as f32+v[2]*depth as f32,uv,Color::new(s,s,s,1.),*n,1.));
                     }
                     mesh.indices.extend_from_slice(&[base,base+1,base+2,base,base+2,base+3]);
                 }
@@ -196,6 +244,7 @@ impl ChunkMeshes {
         let mut result=Vec::new();
         let mut mesh=empty_mesh(&self.atlas.texture);
         let mut water_result=Vec::new();let mut water_mesh=empty_mesh(&self.atlas.texture);
+        let sky=SkyColumns::new(w,cx,cz);
         for z in cz*CHUNK..(cz+1)*CHUNK {
             for x in cx*CHUNK..(cx+1)*CHUNK {
                 for y in 0..HEIGHT {
@@ -203,7 +252,8 @@ impl ChunkMeshes {
                     if block==Block::Air { continue; }
                     for (f,(n,corners,shade)) in FACES.iter().enumerate() {
                         if y==0 && f==3 { continue; }
-                        let adjacent=w.get(p+ivec3(n[0],n[1],n[2]));
+                        let outside=p+ivec3(n[0],n[1],n[2]);
+                        let adjacent=w.get(outside);
                         if block==Block::Water {
                             let above=w.get(p+IVec3::Y);
                             let neighbor=p+ivec3(n[0],n[1],n[2]);
@@ -215,7 +265,7 @@ impl ChunkMeshes {
                             for (i,v) in corners.iter().enumerate(){
                                 let uv=Atlas::uv(block,f,i);
                                 let height=if above==Block::Water{v[1]}else{v[1]*WATER_SURFACE};
-                                water_mesh.vertices.push(Vertex::new(x as f32+v[0],y as f32+height,z as f32+v[2],uv.x,uv.y,Color::new(*shade,*shade,*shade,0.64)));
+                                water_mesh.vertices.push(lit_vertex(x as f32+v[0],y as f32+height,z as f32+v[2],uv,Color::new(*shade,*shade,*shade,0.64),*n,sky.exposure(outside)));
                             }
                             water_mesh.indices.extend_from_slice(&[base,base+1,base+2,base,base+2,base+3]);
                             continue;
@@ -229,9 +279,9 @@ impl ChunkMeshes {
                         let mut occ=[0u8;4];
                         for (i,v) in corners.iter().enumerate() {
                             occ[i]=ao(w,p,ivec3(n[0],n[1],n[2]),*v);
-                            let s=*shade*variance*(1.-0.15*occ[i] as f32);
+                            let s=(0.70+0.30* *shade)*variance*[1.,0.86,0.66,0.44][occ[i] as usize];
                             let uv=Atlas::uv(block,f,i);
-                            mesh.vertices.push(Vertex::new(x as f32+v[0],y as f32+v[1],z as f32+v[2],uv.x,uv.y,Color::new(s,s,s,1.)));
+                            mesh.vertices.push(lit_vertex(x as f32+v[0],y as f32+v[1],z as f32+v[2],uv,Color::new(s,s,s,1.),*n,sky.exposure(outside)));
                         }
                         if occ[0]+occ[2]>occ[1]+occ[3] {
                             mesh.indices.extend_from_slice(&[base,base+1,base+3,base+1,base+2,base+3]);
@@ -282,6 +332,18 @@ impl ChunkMeshes {
 #[cfg(test)]
 mod lod_tests{
     use super::*;
+    #[test] fn roof_reduces_skylight_and_edits_restore_it(){
+        let mut w=World::empty();w.blank_chunk((0,0));
+        let p=ivec3(8,5,8);
+        assert!(SkyColumns::new(&w,0,0).exposure(p)>0.9);
+        for z in 7..=9{for x in 7..=9{w.set(ivec3(x,9,z),Block::Stone);}}
+        assert!(SkyColumns::new(&w,0,0).exposure(p)<0.1);
+        w.set(ivec3(8,9,8),Block::Air);
+        assert!(SkyColumns::new(&w,0,0).exposure(p)>0.7);
+        w.set(ivec3(8,9,8),Block::Leaves);
+        let shade=SkyColumns::new(&w,0,0).exposure(p);
+        assert!(shade>0.3&&shade<0.7);
+    }
     #[test] fn radius_is_radial(){assert!(in_view_radius((20,0),(0,0),20));assert!(!in_view_radius((20,20),(0,0),20));assert!(in_view_radius((-20,0),(0,0),20));assert!(!in_view_radius((625000,625000),(0,0),20));}
     #[test] fn water_faces_respect_land_and_chunk_boundaries(){assert!(!water_face_visible(2,Block::Sand,true));assert!(!water_face_visible(0,Block::Water,true));assert!(!water_face_visible(0,Block::Air,false));assert!(!water_face_visible(3,Block::Air,true));assert!(water_face_visible(2,Block::Air,true));assert!(water_face_visible(0,Block::Air,true));}
     #[test] fn full_chunks_fit_near_region(){for x in -8..8{for z in -8..8{for dx in -5..=5{for dz in -5..=5{assert!(near_region(region_key((x+dx,z+dz)),(x,z)));}}}}}

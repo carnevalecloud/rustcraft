@@ -89,17 +89,20 @@ const VERTEX:&str=r#"#version 100
 attribute vec3 position;
 attribute vec2 texcoord;
 attribute vec4 color0;
+attribute vec4 normal;
 uniform mat4 Model;
 uniform mat4 Projection;
 varying mediump vec2 uv;
 varying lowp vec4 color;
 varying highp vec3 world_pos;
+varying mediump vec4 face_light;
 void main() {
     vec4 p=Model*vec4(position,1.0);
     gl_Position=Projection*p;
     world_pos=p.xyz;
     uv=texcoord;
     color=color0/255.0;
+    face_light=normal;
 }
 "#;
 const FRAGMENT:&str=r#"#version 100
@@ -107,20 +110,40 @@ precision mediump float;
 varying mediump vec2 uv;
 varying lowp vec4 color;
 varying highp vec3 world_pos;
+varying mediump vec4 face_light;
 uniform sampler2D Texture;
 uniform highp vec3 Eye;
 uniform vec3 FogColor;
-uniform vec3 LightColor;
+uniform vec3 AmbientColor;
+uniform vec3 SunColor;
+uniform vec3 SunDirection;
 uniform vec2 FogRange;
 uniform float WaterPass;
 uniform float Clock;
 void main() {
-    vec3 c=texture2D(Texture,uv).rgb*color.rgb*LightColor;
+    vec3 n=normalize(face_light.xyz+vec3(0.00001));
+    float sky=clamp(face_light.w,0.035,1.0);
+    vec3 tex=texture2D(Texture,uv).rgb;
+    float diffuse=max(dot(n,SunDirection),0.0);
+    float hemi=0.64+0.36*max(n.y,0.0);
+    // Keep a minimum cool cave ambient, but strongly attenuate direct light under roofs.
+    vec3 light=vec3(0.018,0.024,0.037)+AmbientColor*hemi*sky+SunColor*diffuse*sky*sky;
+    // Approximate linear lighting, then encode to display gamma.
+    vec3 c=sqrt(max(tex*tex*light,vec3(0.0)))*color.rgb;
+    float alpha=1.0;
+    if(WaterPass>0.5){
+        highp vec3 view_dir=normalize(Eye-world_pos+vec3(0.00001));
+        highp float wave=sin(world_pos.x*1.35+world_pos.z*0.75+Clock*1.3);
+        vec3 ripple=normalize(n+vec3(wave*0.08,0.0,sin(world_pos.z*1.7-Clock)*0.08));
+        float fresnel=pow(1.0-clamp(abs(dot(n,view_dir)),0.0,1.0),4.0);
+        vec3 half_dir=normalize(SunDirection+view_dir+vec3(0.00001));
+        float spec=pow(max(dot(ripple,half_dir),0.0),48.0)*sky;
+        c=mix(c,FogColor,0.32*fresnel)+SunColor*spec*0.25;
+        alpha=clamp(color.a+0.18*fresnel,0.0,1.0);
+    }
     highp float d=length((world_pos-Eye)/128.0)*128.0;
     float fog=smoothstep(FogRange.x,FogRange.y,d);
-    float ripple=sin(world_pos.x*1.7+world_pos.z*0.9+Clock*1.8)*0.018;
-    c+=vec3(ripple)*WaterPass;
-    gl_FragColor=vec4(mix(c,FogColor,fog),mix(1.0,color.a,WaterPass));
+    gl_FragColor=vec4(mix(clamp(c,0.0,1.0),FogColor,fog),alpha);
 }
 "#;
 fn terrain_material(water:bool)->Option<Material> {
@@ -130,7 +153,7 @@ fn terrain_material(water:bool)->Option<Material> {
             color_blend:if water {Some(BlendState::new(Equation::Add,BlendFactor::Value(BlendValue::SourceAlpha),BlendFactor::OneMinusValue(BlendValue::SourceAlpha)))}else{None},
             ..Default::default()
         },
-        uniforms:vec![UniformDesc::new("Eye",UniformType::Float3),UniformDesc::new("FogColor",UniformType::Float3),UniformDesc::new("LightColor",UniformType::Float3),UniformDesc::new("FogRange",UniformType::Float2),UniformDesc::new("WaterPass",UniformType::Float1),UniformDesc::new("Clock",UniformType::Float1)],
+        uniforms:vec![UniformDesc::new("Eye",UniformType::Float3),UniformDesc::new("FogColor",UniformType::Float3),UniformDesc::new("AmbientColor",UniformType::Float3),UniformDesc::new("SunColor",UniformType::Float3),UniformDesc::new("SunDirection",UniformType::Float3),UniformDesc::new("FogRange",UniformType::Float2),UniformDesc::new("WaterPass",UniformType::Float1),UniformDesc::new("Clock",UniformType::Float1)],
         ..Default::default()
     }).map_err(|e|eprintln!("Terrain shader unavailable: {:?}",e)).ok()
 }
@@ -139,12 +162,19 @@ impl Atmosphere {
     pub fn new()->Self {Self{material:terrain_material(false),water:terrain_material(true),time:0.27}}
     pub fn advance(&mut self,dt:f32){self.time=(self.time+dt/720.).rem_euclid(1.);}
     pub fn angle(&self)->f32{(self.time-0.25)*std::f32::consts::TAU}
+    pub fn sun_direction(&self)->Vec3 {
+        let a=self.angle();vec3(a.sin(),a.cos(),-0.30).normalize()
+    }
     pub fn daylight(&self)->f32 {
         ((self.angle().cos()+0.10)/0.45).clamp(0.,1.)
     }
     pub fn sky(&self)->Color {
-        let day=self.daylight();let twilight=(1.-self.angle().cos().abs()*4.).clamp(0.,1.);
-        Color::new(0.035+day*0.48+twilight*0.27,0.055+day*0.68+twilight*0.08,0.12+day*0.79-twilight*0.04,1.)
+        let day=self.daylight();
+        let twilight=(1.-self.angle().cos().abs()*3.5).clamp(0.,1.);
+        let night=vec3(0.025,0.038,0.09);
+        let noon=vec3(0.49,0.70,0.90);
+        let sky=night.lerp(noon,day).lerp(vec3(0.80,0.42,0.27),twilight*0.62);
+        Color::new(sky.x,sky.y,sky.z,1.)
     }
     pub fn label(&self)->String {
         let minutes=((self.time*1440.+360.) as u32)%1440;
@@ -159,8 +189,15 @@ impl Atmosphere {
             let sky=self.backdrop(underwater);let day=self.daylight();
             m.set_uniform("Eye",eye);
             m.set_uniform("FogColor",vec3(sky.r,sky.g,sky.b));
-            let light=vec3(0.25+day*0.75,0.31+day*0.69,0.49+day*0.51);
-            m.set_uniform("LightColor",if underwater {light*vec3(0.48,0.76,0.92)}else{light});
+            let direction=self.sun_direction();
+            let warm=(1.-direction.y.abs()*2.5).clamp(0.,1.);
+            let sunlight=vec3(0.88,0.81,0.70).lerp(vec3(1.0,0.39,0.13),warm)*((direction.y+0.04)*4.).clamp(0.,1.);
+            let moonlight=vec3(0.035,0.065,0.13)*(-direction.y*3.).clamp(0.,1.);
+            let ambient=vec3(0.045,0.07,0.14).lerp(vec3(0.33,0.42,0.52),day);
+            let tint=if underwater{vec3(0.34,0.66,0.82)}else{Vec3::ONE};
+            m.set_uniform("AmbientColor",ambient*tint);
+            m.set_uniform("SunColor",(sunlight+moonlight)*tint);
+            m.set_uniform("SunDirection",if direction.y>=0.{direction}else{-direction});
             m.set_uniform("FogRange",if underwater{vec2(2.,17.)}else{vec2(range*0.78,range)});
             m.set_uniform("WaterPass",if water_pass{1.0f32}else{0.0f32});
             m.set_uniform("Clock",get_time() as f32%10000.);
@@ -169,9 +206,8 @@ impl Atmosphere {
     }
     pub fn end(&self){gl_use_default_material();}
     pub fn celestial(&self,eye:Vec3,range:f32) {
-        let a=self.angle();
         let distance=range*1.5;let scale=distance/110.;
-        let dir=vec3(a.sin(),a.cos(),-0.30).normalize();
+        let dir=self.sun_direction();
         if dir.y>0. {draw_cube(eye+dir*distance,Vec3::splat(7.*scale),None,Color::new(1.,0.92,0.65,1.));}
         else {draw_cube(eye-dir*distance,Vec3::splat(5.*scale),None,Color::new(0.76,0.84,0.97,1.));}
         if self.daylight()<0.4 {

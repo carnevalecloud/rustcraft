@@ -39,7 +39,10 @@ On Linux you may need your distribution's OpenGL/X11 development libraries. Run 
 - Eight unlimited creative materials, crosshair, target outline and hotbar
 - Incremental remeshing of changed chunks and their boundary neighbors
 - Original generated 16 × 16 pixel-art tiles with nearest filtering and atlas gutters
-- Vertex ambient occlusion, directional face shading, distance fog, global day/night lighting, sun, moon and stars
+- Stronger vertex ambient occlusion, animated directional sun and moon shading, warm sunsets, cool ambient light, distance fog and stars
+- Baked local skylight exposure from roofs and leaf canopies, updated when chunks or nearby blocks change; dark caves and brighter open terrain
+- Water Fresnel-style grazing-angle reflections and animated sun highlights (no screen-space reflections)
+- Lighting is a local exposure approximation, not a propagated voxel light field or dynamic cast-shadow map
 - A 12-minute day/night cycle; time pauses with the game
 - Sea-level oceans, inland basins, lowland river-like channels, sandy beaches and a dry spawn
 - Separate alpha-blended water mesh pass, animated surface shading and underwater fog
