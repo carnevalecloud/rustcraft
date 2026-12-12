@@ -156,6 +156,25 @@ fn lod_tree(result:&mut Vec<Mesh>,mesh:&mut Mesh,atlas:&Atlas,t:Tree,far:bool,se
         }
     }
 }
+// Negative U tags smooth terrain vertices for the world-space material shader.
+ // RGBA carry grass/dirt/stone/sand weights; V carries snow.
+fn terrain_vertex(pos:Vec3,normal:Vec3,sky:f32,weights:[f32;5],ore:Option<Block>)->Vertex{
+    let u=ore.map(|b|-2.-crate::visual::tile(b,2) as f32).unwrap_or(-1.);
+    let mut vertex=Vertex::new(pos.x,pos.y,pos.z,u,weights[4],Color::new(weights[0],weights[1],weights[2],weights[3]));
+    vertex.normal=vec4(normal.x,normal.y,normal.z,sky);
+    vertex
+}
+fn ore_material(b:Block)->Option<Block>{
+    if matches!(b,Block::CoalOre|Block::IronOre|Block::GoldOre|Block::DiamondOre){Some(b)}else{None}
+}
+fn lod_weights(x:i32,z:i32,seed:u32)->[f32;5]{
+    let mut out=[0.;5];
+    for (dx,dz) in [(0,0),(-2,0),(2,0),(0,-2),(0,2)]{
+        let h=terrain_height(x+dx,z+dz,seed);
+        out[crate::terrain::material_index(surface(x+dx,z+dz,h,seed))]+=0.2;
+    }
+    out
+}
 fn smooth_lod_height(x:i32,z:i32,seed:u32)->f32{
     (terrain_elevation(x,z,seed)+0.5).max(SEA_LEVEL as f32+WATER_SURFACE)
 }
@@ -173,7 +192,7 @@ fn smooth_lod_cell(result:&mut Vec<Mesh>,mesh:&mut Mesh,atlas:&Atlas,x:i32,z:i32
     let center=(x+step/2,z+step/2);
     let mut points=Vec::with_capacity(border.len()+1);
     for &(px,pz) in border.iter().chain(std::iter::once(&center)){
-        points.push((vec3(px as f32,smooth_lod_height(px,pz,seed),pz as f32),smooth_lod_normal(px,pz,seed)));
+        points.push((vec3(px as f32+0.5,smooth_lod_height(px,pz,seed),pz as f32+0.5),smooth_lod_normal(px,pz,seed)));
     }
     let c=points[border.len()];
     let water=SEA_LEVEL as f32+WATER_SURFACE;
@@ -184,10 +203,14 @@ fn smooth_lod_cell(result:&mut Vec<Mesh>,mesh:&mut Mesh,atlas:&Atlas,x:i32,z:i32
             else{let h=terrain_height(center.0,center.1,seed);surface(center.0,center.1,h,seed)};
         let base=mesh.vertices.len() as u16;
         for (j,(p,n)) in vertices.into_iter().enumerate(){
-            let uv=Atlas::uv(material,2,j);
-            let mut vertex=Vertex::new(p.x,p.y,p.z,uv.x,uv.y,WHITE);
-            vertex.normal=vec4(n.x,n.y,n.z,1.);
-            mesh.vertices.push(vertex);
+            if material==Block::Water{
+                let uv=Atlas::uv(material,2,j);
+                let mut vertex=Vertex::new(p.x,p.y,p.z,uv.x,uv.y,WHITE);
+                vertex.normal=vec4(n.x,n.y,n.z,1.);
+                mesh.vertices.push(vertex);
+            }else{
+                mesh.vertices.push(terrain_vertex(p,n,1.,lod_weights(p.x.floor() as i32,p.z.floor() as i32,seed),None));
+            }
         }
         mesh.indices.extend_from_slice(&[base,base+1,base+2]);
     }
@@ -343,14 +366,10 @@ impl ChunkMeshes {
                 crate::terrain::polygonize(w,p,blocks,|tri|{
                     if mesh.indices.len()+3>MAX_FACES*6{result.push(std::mem::replace(&mut mesh,empty_mesh(&self.atlas.texture)));}
                     let base=mesh.vertices.len() as u16;
-                    let avg=(tri.vertices[0].normal+tri.vertices[1].normal+tri.vertices[2].normal).normalize_or_zero();
-                    let face=if avg.y.abs()>=avg.x.abs().max(avg.z.abs()){if avg.y>0.{2}else{3}}else if avg.x.abs()>avg.z.abs(){if avg.x>0.{0}else{1}}else if avg.z>0.{4}else{5};
-                    for (i,v) in tri.vertices.iter().enumerate(){
+                    for v in &tri.vertices{
                         let q=(v.pos+v.normal*0.18).floor().as_ivec3();
-                        let uv=Atlas::uv(tri.material,face,i);
-                        let mut vertex=Vertex::new(v.pos.x,v.pos.y,v.pos.z,uv.x,uv.y,WHITE);
-                        vertex.normal=vec4(v.normal.x,v.normal.y,v.normal.z,sky.exposure(q));
-                        mesh.vertices.push(vertex);
+                        let weights=crate::terrain::material_weights(w,v.pos,tri.material);
+                        mesh.vertices.push(terrain_vertex(v.pos,v.normal,sky.exposure(q),weights,ore_material(tri.material)));
                     }
                     mesh.indices.extend_from_slice(&[base,base+1,base+2]);
                 });
@@ -411,14 +430,17 @@ impl ChunkMeshes {
         if !water_mesh.indices.is_empty(){water_result.push(water_mesh);}
         self.water.insert((cx,cz),water_result);
     }
-    pub fn changed(&mut self,w:&World,p:IVec3) {
-        let cx=p.x.div_euclid(CHUNK); let cz=p.z.div_euclid(CHUNK);
-        let lx=p.x.rem_euclid(CHUNK);let lz=p.z.rem_euclid(CHUNK);
-        let dx=if lx<SKY_PAD {-1}else if lx>=CHUNK-SKY_PAD {1}else{0};
-        let dz=if lz<SKY_PAD {-1}else if lz>=CHUNK-SKY_PAD {1}else{0};
-        for x in [0,dx].into_iter().collect::<HashSet<_>>() {
-            for z in [0,dz].into_iter().collect::<HashSet<_>>() {self.rebuild(w,cx+x,cz+z);}
+    pub fn changed(&mut self,w:&World,p:IVec3){self.changed_many(w,&[p]);}
+    pub fn changed_many(&mut self,w:&World,points:&[IVec3]){
+        let mut dirty=HashSet::new();
+        for p in points{
+            let cx=p.x.div_euclid(CHUNK);let cz=p.z.div_euclid(CHUNK);
+            let lx=p.x.rem_euclid(CHUNK);let lz=p.z.rem_euclid(CHUNK);
+            let dx=if lx<SKY_PAD{-1}else if lx>=CHUNK-SKY_PAD{1}else{0};
+            let dz=if lz<SKY_PAD{-1}else if lz>=CHUNK-SKY_PAD{1}else{0};
+            for x in [0,dx]{for z in [0,dz]{dirty.insert((cx+x,cz+z));}}
         }
+        for (x,z) in dirty{if w.loaded((x,z)){self.rebuild(w,x,z);}}
     }
     pub fn sync(&mut self,w:&World,changes:StreamChanges) {
         let mut dirty=HashSet::new();

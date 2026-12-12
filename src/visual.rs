@@ -93,7 +93,7 @@ attribute vec4 normal;
 uniform mat4 Model;
 uniform mat4 Projection;
 varying mediump vec2 uv;
-varying lowp vec4 color;
+varying mediump vec4 color;
 varying highp vec3 world_pos;
 varying mediump vec4 face_light;
 void main() {
@@ -108,7 +108,7 @@ void main() {
 const FRAGMENT:&str=r#"#version 100
 precision mediump float;
 varying mediump vec2 uv;
-varying lowp vec4 color;
+varying mediump vec4 color;
 varying highp vec3 world_pos;
 varying mediump vec4 face_light;
 uniform sampler2D Texture;
@@ -123,10 +123,50 @@ uniform float Clock;
 uniform float Enhanced;
 uniform float AOEnabled;
 uniform float WaterFX;
+// Atlas cells have one-pixel gutters. Sample continuous world coordinates
+// rather than stretching a new tile over every triangle.
+vec3 terrain_tile(float id,highp vec2 p){
+    vec2 cell=vec2(mod(id,4.0),floor(id/4.0))*18.0;
+    vec2 coord=(cell+vec2(1.5)+fract(p)*15.0)/vec2(72.0,90.0);
+    return texture2D(Texture,coord).rgb;
+}
+vec3 projected_tile(float id,vec3 n){
+    vec3 w=abs(n);w=w*w;w=w/max(w.x+w.y+w.z,0.001);
+    highp vec3 p=world_pos*0.78;
+    vec3 c=vec3(0.0);
+    if(w.x>0.015)c+=terrain_tile(id,p.zy)*w.x;
+    if(w.y>0.015)c+=terrain_tile(id,p.xz)*w.y;
+    if(w.z>0.015)c+=terrain_tile(id,p.xy)*w.z;
+    return c;
+}
+vec3 smooth_surface(vec3 n,highp float dist){
+    if(uv.x< -2.5){
+        if(dist>200.0)return vec3(0.54,0.55,0.56);
+        return projected_tile(-uv.x-2.0,n);
+    }
+    vec4 w=max(color,vec4(0.0));float snow=max(uv.y,0.0);
+    float total=max(dot(w,vec4(1.0))+snow,0.001);
+    w/=total;snow/=total;
+    // Exposed slopes lose grass cover naturally.
+    float grass_slope=1.0-smoothstep(0.38,0.83,n.y);
+    w.y+=w.x*grass_slope;w.x*=1.0-grass_slope;
+    vec3 average=w.x*vec3(0.333,0.584,0.192)+w.y*vec3(0.494,0.345,0.224)
+        +w.z*vec3(0.537,0.553,0.561)+w.w*vec3(0.855,0.792,0.600)+snow*vec3(0.910,0.945,0.965);
+    if(dist>=180.0)return average;
+    vec3 detail=vec3(0.0);
+    if(w.x>0.002)detail+=w.x*projected_tile(1.0,n);
+    if(w.y>0.002)detail+=w.y*projected_tile(0.0,n);
+    if(w.z>0.002)detail+=w.z*projected_tile(3.0,n);
+    if(w.w>0.002)detail+=w.w*projected_tile(8.0,n);
+    if(snow>0.002)detail+=snow*projected_tile(9.0,n);
+    return mix(detail,average,smoothstep(70.0,180.0,dist));
+}
 void main() {
     vec3 n=normalize(face_light.xyz+vec3(0.00001));
     float sky=clamp(face_light.w,0.035,1.0);
-    vec3 tex=texture2D(Texture,uv).rgb;
+    highp float d=length((world_pos-Eye)/128.0)*128.0;
+    bool smooth_mesh=uv.x< -0.5;
+    vec3 tex=smooth_mesh?smooth_surface(n,d):texture2D(Texture,uv).rgb;
     float diffuse=max(dot(n,SunDirection),0.0);
     float hemi=0.64+0.36*max(n.y,0.0);
     // Keep a minimum cool cave ambient, but strongly attenuate direct light under roofs.
@@ -134,7 +174,7 @@ void main() {
     // Approximate linear lighting, then encode to display gamma.
     vec3 c=sqrt(max(tex*tex*light,vec3(0.0)));
     if(Enhanced<0.5){c=tex*sqrt(max(AmbientColor+SunColor*0.60,vec3(0.04)))*(0.72+0.28*max(n.y,0.0));}
-    c*=mix(vec3(1.0),color.rgb,AOEnabled);
+    if(!smooth_mesh)c*=mix(vec3(1.0),color.rgb,AOEnabled);
     float alpha=1.0;
     if(WaterPass>0.5){
         alpha=color.a;
@@ -149,7 +189,6 @@ void main() {
         alpha=clamp(color.a+0.18*fresnel,0.0,1.0);
         }
     }
-    highp float d=length((world_pos-Eye)/128.0)*128.0;
     float fog=smoothstep(FogRange.x,FogRange.y,d);
     gl_FragColor=vec4(mix(clamp(c,0.0,1.0),FogColor,fog),alpha);
 }

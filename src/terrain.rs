@@ -89,6 +89,33 @@ pub fn pick(w:&World,origin:Vec3,direction:Vec3,reach:f32)->Option<Hit>{
     }
     None
 }
+// Blend neighboring natural samples continuously, rather than selecting a
+// different material for each triangle. Ore is still identified separately.
+pub fn material_index(b:Block)->usize{
+    match b{Block::Grass=>0,Block::Dirt=>1,Block::Sand=>3,Block::Snow=>4,_=>2}
+}
+pub fn material_weights(w:&World,p:Vec3,fallback:Block)->[f32;5]{
+    let q=p-Vec3::splat(0.5);let base=q.floor().as_ivec3();let r=q-base.as_vec3();
+    let mut weights=[0.;5];let mut total=0.;
+    for i in 0..8{
+        let d=offset(i);let b=w.get(base+d);
+        if !natural(b){continue;}
+        let factor=|v:f32,n:i32|if n==0{1.-v}else{v};
+        let weight=factor(r.x,d.x)*factor(r.y,d.y)*factor(r.z,d.z);
+        weights[material_index(b)]+=weight;total+=weight;
+    }
+    if total>0.0001{for v in &mut weights{*v/=total;}}else{weights[material_index(fallback)]=1.;}
+    weights
+}
+pub fn excavation(w:&World,center:IVec3,radius:i32)->Vec<IVec3>{
+    let mut blocks=Vec::new();
+    for z in -radius..=radius{for y in -radius..=radius{for x in -radius..=radius{
+        if x*x+y*y+z*z>radius*radius{continue;}
+        let p=center+ivec3(x,y,z);
+        if p.y>0&&World::inside(p)&&w.loaded(chunk_key(p.x,p.z))&&natural(w.get(p)){blocks.push(p);}
+    }}}
+    blocks
+}
 #[derive(Clone,Copy)]
 pub struct SurfaceVertex{pub pos:Vec3,pub normal:Vec3}
 pub struct Triangle{pub vertices:[SurfaceVertex;3],pub material:Block}
@@ -133,6 +160,16 @@ pub fn polygonize(w:&World,base:IVec3,blocks:[Block;8],mut emit:impl FnMut(Trian
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test] fn material_weights_and_brush(){
+        let mut w=World::empty();w.blank_chunk((0,0));
+        w.set(ivec3(4,4,4),Block::Grass);w.set(ivec3(5,4,4),Block::Dirt);
+        w.set(ivec3(4,5,4),Block::Planks);w.set(ivec3(4,0,4),Block::Stone);
+        let weights=material_weights(&w,vec3(5.,4.5,4.5),Block::Stone);
+        assert!((weights[0]-0.5).abs()<0.001&&(weights[1]-0.5).abs()<0.001);
+        let blocks=excavation(&w,ivec3(4,4,4),2);
+        assert_eq!(blocks.len(),2);assert!(!blocks.contains(&ivec3(4,5,4)));
+        assert!(excavation(&w,ivec3(4,1,4),2).is_empty());
+    }
     #[test] fn field_and_mesh_agree(){
         let mut w=World::empty();w.blank_chunk((0,0));let p=ivec3(4,4,4);w.set(p,Block::Stone);
         assert!(sample(&w,p.as_vec3()+Vec3::splat(0.5))>0.);

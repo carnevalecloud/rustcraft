@@ -14,7 +14,9 @@ On Linux you may need your distribution's OpenGL/X11 development libraries. Run 
 
 ## Experimental smooth terrain
 
-New worlds can select Smooth (experimental, default) or Classic blocks. Smooth worlds (generator 9) keep the editable voxel grid but triangulate its continuous piecewise-linear density field using six tetrahedra per cell. Natural materials form continuous slopes and rounded cave walls; manufactured blocks, logs and foliage remain cubes. Mining and placement edit the same grid; ray picking samples the density field and movement uses sampled body collision plus slope stepping. Older worlds retain their original generator. Continuous fractional surface heights are cached per generated column, caves and edits retain signed occupancy samples, and distant terrain uses stitched, sloped triangle meshes. Current limitations: approximate sampled collision and target selection, block-sized excavation, individual triangle textures rather than material blending, and approximate distant forests and shorelines. This is not yet a full 7 Days to Die-style terrain engine.
+New worlds can select Smooth (experimental, default) or Classic blocks. Smooth worlds (generator 9) keep the editable voxel grid but triangulate its continuous piecewise-linear density field using six tetrahedra per cell. Natural materials form continuous slopes and rounded cave walls; manufactured blocks, logs and foliage remain cubes. Mining and placement edit the same grid; ray picking samples the density field and movement uses sampled body collision plus slope stepping. Older worlds retain their original generator. Continuous fractional surface heights are cached per generated column, caves and edits retain signed occupancy samples, and distant terrain uses stitched, sloped triangle meshes. Current limitations: approximate sampled collision and target selection, block-sized excavation in survival, approximate distant forests and shorelines. This is not yet a full 7 Days to Die-style terrain engine.
+
+Smooth terrain uses world-space triplanar atlas sampling with interpolated grass, dirt, stone, sand and snow weights. Steep slopes reveal dirt; distant materials gradually fade into average colors. Ore retains its own texture. Creative smooth worlds support a G-key excavation brush (single, radius 1, 2, 3); it removes natural terrain only and remeshes affected chunks once. Survival mining and classic worlds are unchanged.
 
 ## Graphics settings
 
@@ -51,6 +53,7 @@ cargo run --release
 - Right click: place selected block
 - 1–8 or mouse wheel: select material
 - Escape: toggle pause menu (resume, save now, save and return, FOV, mouse sensitivity and graphics settings)
+- G: cycle excavation brush radius (smooth creative worlds only)
 - R: respawn (creative only)
 - T: advance the in-game clock by three hours (creative only)
 

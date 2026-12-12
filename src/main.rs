@@ -80,6 +80,7 @@ async fn play(path:PathBuf,name:String,mut world:World,mut player:Player,time:f3
     let mut graphics_open=false;let mut graphics_message=String::new();
     let mut inventory_open=false;let mut swap=None;let mut recipe_page=0;
     let mut mining:Option<(IVec3,Option<Item>,f32)>=None;
+    let mut brush=0i32;
     let keys=[KeyCode::Key1,KeyCode::Key2,KeyCode::Key3,KeyCode::Key4,KeyCode::Key5,KeyCode::Key6,KeyCode::Key7,KeyCode::Key8];
     loop {
         let dt=get_frame_time().min(0.05);
@@ -100,6 +101,7 @@ async fn play(path:PathBuf,name:String,mut world:World,mut player:Player,time:f3
         }
         if active && !skip_input {
             player.look(mouse_delta_position()* *sensitivity);
+            if world.smooth()&&session.creative()&&is_key_pressed(KeyCode::G){brush=(brush+1)%4;}
             atmosphere.advance(dt);
             if session.creative() && is_key_pressed(KeyCode::T) {atmosphere.time=(atmosphere.time+0.125).rem_euclid(1.);}
             if session.creative() && is_key_pressed(KeyCode::R) {
@@ -125,7 +127,12 @@ async fn play(path:PathBuf,name:String,mut world:World,mut player:Player,time:f3
                     let tool=if session.creative(){None}else{session.inventory.item(selected)};
                     let progress=match mining {Some((p,t,v)) if p==hit.block&&t==tool=>v,_=>0.};
                     let progress=if session.creative(){1.}else{progress+dt/inventory::mining_seconds(block,tool)};
-                    if progress>=1.{
+                    if progress>=1.&&world.smooth()&&session.creative()&&brush>0&&crate::terrain::natural(block){
+                        let points=crate::terrain::excavation(&world,hit.block,brush);
+                        for &p in &points{world.set(p,Block::Air);}
+                        meshes.changed_many(&world,&points);
+                        mining=None;
+                    }else if progress>=1.{
                         let drop=inventory::drop_for(block,tool);
                         let accepted=session.creative()||drop.map(|i|session.inventory.insert(i,1)).unwrap_or(true);
                         if accepted&&world.set(hit.block,Block::Air){
@@ -186,6 +193,10 @@ async fn play(path:PathBuf,name:String,mut world:World,mut player:Player,time:f3
         set_default_camera();
         if underwater{draw_rectangle(0.,0.,screen_width(),screen_height(),Color::new(0.02,0.22,0.34,0.11));}
         hud(&player,selected,world.count(),horizon.count(),graphics.view,&meshes.atlas,&atmosphere,underwater,&session,mining.map(|(_,_,v)|v));
+        if world.smooth()&&session.creative(){
+            let label=if brush==0{"G: excavation brush | Single".to_string()}else{format!("G: excavation brush | Radius {}",brush)};
+            draw_text(&label,14.,screen_height()-12.,17.,WHITE);
+        }
         if active && message.starts_with("Save failed"){draw_text("Save failed! Pause to retry.",12.,screen_height()-95.,20.,ORANGE);}
         if !session.creative()&&session.vitals.dead(){
             draw_rectangle(0.,0.,screen_width(),screen_height(),Color::new(0.20,0.02,0.02,0.78));
