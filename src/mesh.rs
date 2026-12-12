@@ -1,5 +1,5 @@
 use macroquad::{models::{Mesh,Vertex},prelude::*};
-use crate::world::{Block,World,CHUNK,HEIGHT,SEA_LEVEL,WATER_SURFACE,hash,ChunkKey,StreamChanges,terrain_height,surface,trees_in_rect,Tree,TreeKind};
+use crate::world::{Block,World,CHUNK,HEIGHT,SEA_LEVEL,WATER_SURFACE,hash,ChunkKey,StreamChanges,terrain_height,terrain_elevation,surface,trees_in_rect,Tree,TreeKind};
 use std::collections::{HashMap,HashSet,VecDeque};
 use crate::visual::Atlas;
 
@@ -156,6 +156,42 @@ fn lod_tree(result:&mut Vec<Mesh>,mesh:&mut Mesh,atlas:&Atlas,t:Tree,far:bool,se
         }
     }
 }
+fn smooth_lod_height(x:i32,z:i32,seed:u32)->f32{
+    (terrain_elevation(x,z,seed)+0.5).max(SEA_LEVEL as f32+WATER_SURFACE)
+}
+fn smooth_lod_normal(x:i32,z:i32,seed:u32)->Vec3{
+    vec3(smooth_lod_height(x-1,z,seed)-smooth_lod_height(x+1,z,seed),2.,smooth_lod_height(x,z-1,seed)-smooth_lod_height(x,z+1,seed)).normalize()
+}
+fn smooth_lod_cell(result:&mut Vec<Mesh>,mesh:&mut Mesh,atlas:&Atlas,x:i32,z:i32,step:i32,seed:u32){
+    // Split every outer edge at the fine grid interval; fine and coarse
+    // regions therefore have identical boundary positions, even at corners.
+    let mut border=Vec::with_capacity((step/LOD_STEP*4) as usize);
+    for i in (0..step).step_by(LOD_STEP as usize){border.push((x+i,z));}
+    for i in (0..step).step_by(LOD_STEP as usize){border.push((x+step,z+i));}
+    for i in (0..step).step_by(LOD_STEP as usize){border.push((x+step-i,z+step));}
+    for i in (0..step).step_by(LOD_STEP as usize){border.push((x,z+step-i));}
+    let center=(x+step/2,z+step/2);
+    let mut points=Vec::with_capacity(border.len()+1);
+    for &(px,pz) in border.iter().chain(std::iter::once(&center)){
+        points.push((vec3(px as f32,smooth_lod_height(px,pz,seed),pz as f32),smooth_lod_normal(px,pz,seed)));
+    }
+    let c=points[border.len()];
+    let water=SEA_LEVEL as f32+WATER_SURFACE;
+    for i in 0..border.len(){
+        if mesh.indices.len()+3>MAX_FACES*6{result.push(std::mem::replace(mesh,empty_mesh(&atlas.texture)));}
+        let vertices=[c,points[(i+1)%border.len()],points[i]];
+        let material=if vertices.iter().all(|(p,_)|p.y<=water+0.001){Block::Water}
+            else{let h=terrain_height(center.0,center.1,seed);surface(center.0,center.1,h,seed)};
+        let base=mesh.vertices.len() as u16;
+        for (j,(p,n)) in vertices.into_iter().enumerate(){
+            let uv=Atlas::uv(material,2,j);
+            let mut vertex=Vertex::new(p.x,p.y,p.z,uv.x,uv.y,WHITE);
+            vertex.normal=vec4(n.x,n.y,n.z,1.);
+            mesh.vertices.push(vertex);
+        }
+        mesh.indices.extend_from_slice(&[base,base+1,base+2]);
+    }
+}
 fn lod_meshes(key:ChunkKey,span:i32,seed:u32,generator:u32,atlas:&Atlas)->Vec<Mesh>{
     let mut result=Vec::new();let mut mesh=empty_mesh(&atlas.texture);
     let (x0,z0)=(key.0*CHUNK,key.1*CHUNK);
@@ -164,6 +200,7 @@ fn lod_meshes(key:ChunkKey,span:i32,seed:u32,generator:u32,atlas:&Atlas)->Vec<Me
         for x in (x0..x0+span*CHUNK).step_by(LOD_STEP as usize){
             let step=cell_step(x,z,far);
             if x.rem_euclid(step)!=0||z.rem_euclid(step)!=0{continue;}
+            if generator>=9{smooth_lod_cell(&mut result,&mut mesh,atlas,x,z,step,seed);continue;}
             let (top,block)=sample_height(x,z,step,seed);
             for (f,(n,corners,shade)) in FACES.iter().enumerate(){
                 if f==3||(block==Block::Water&&f!=2){continue;}
@@ -298,7 +335,7 @@ impl ChunkMeshes {
         let mut water_result=Vec::new();let mut water_mesh=empty_mesh(&self.atlas.texture);
         let sky=SkyColumns::new(w,cx,cz);
         if w.smooth(){
-            // Cache corner samples in a padded grid; every cell has one owner.
+            // Every cell has one owner; corner samples are shared across chunk edges.
             let x0=cx*CHUNK;let z0=cz*CHUNK;
             for z in z0..z0+CHUNK{for x in x0..x0+CHUNK{for y in 0..HEIGHT{
                 let p=ivec3(x,y,z);

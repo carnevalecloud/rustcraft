@@ -10,7 +10,18 @@ pub fn offset(i:usize)->IVec3{let c=CORNERS[i];ivec3(c[0],c[1],c[2])}
 pub fn natural(b:Block)->bool{matches!(b,Block::Grass|Block::Dirt|Block::Stone|Block::Sand|Block::Snow|Block::CoalOre|Block::IronOre|Block::GoldOre|Block::DiamondOre)}
 pub fn density(w:&World,p:IVec3)->f32{
     if p.y<0{return 1.;}
-    if natural(w.get(p)){1.}else{-1.}
+    density_of(w,p,w.get(p))
+}
+fn density_of(w:&World,p:IVec3,block:Block)->f32{
+    if p.y<0{return 1.;}
+    let inside=natural(block);
+    if let Some(v)=w.surface_sample(p){
+        // Preserve the sign of edited voxels; only the original surface pair
+        // receives fractional density. Interior caves use occupancy samples.
+        if inside&&v>=0.{return v.max(0.04);}
+        if !inside&&v<0.&&!block.is_solid(){return v.min(-0.04);}
+    }
+    if inside{1.}else{-1.}
 }
 pub fn gradient(w:&World,p:IVec3)->Vec3{
     vec3(density(w,p-IVec3::X)-density(w,p+IVec3::X),density(w,p-IVec3::Y)-density(w,p+IVec3::Y),density(w,p-IVec3::Z)-density(w,p+IVec3::Z))
@@ -81,12 +92,12 @@ pub fn pick(w:&World,origin:Vec3,direction:Vec3,reach:f32)->Option<Hit>{
 #[derive(Clone,Copy)]
 pub struct SurfaceVertex{pub pos:Vec3,pub normal:Vec3}
 pub struct Triangle{pub vertices:[SurfaceVertex;3],pub material:Block}
-// Binary densities create slopes and rounded voxel silhouettes; retain all
+// Fractional surface densities create slopes; occupancy samples retain all
 // air pockets, including caves and player-dug tunnels, rather than a heightmap.
 pub fn polygonize(w:&World,base:IVec3,blocks:[Block;8],mut emit:impl FnMut(Triangle)){
     let mut values=[-1.;8];let mut positive=0;
     for i in 0..8{
-        if natural(blocks[i])||base.y+offset(i).y<0{values[i]=1.;positive+=1;}
+        values[i]=density_of(w,base+offset(i),blocks[i]);if values[i]>0.{positive+=1;}
     }
     if positive==0||positive==8{return;}
     let mut gradients=[Vec3::ZERO;8];

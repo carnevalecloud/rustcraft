@@ -50,9 +50,10 @@ impl Block {
 }
 
 #[derive(Clone,Debug,PartialEq,Eq)]
-struct Chunk { blocks: Vec<Block> }
+struct Chunk { blocks: Vec<Block>, elevation:Vec<i32> }
 impl Chunk {
-    fn empty()->Self { Self{blocks:vec![Block::Air;(CHUNK*CHUNK*HEIGHT) as usize]} }
+    fn empty()->Self { Self{blocks:vec![Block::Air;(CHUNK*CHUNK*HEIGHT) as usize],elevation:vec![-1;(CHUNK*CHUNK) as usize]} }
+    fn column(x:i32,z:i32)->usize{(x.rem_euclid(CHUNK)+CHUNK*z.rem_euclid(CHUNK)) as usize}
     fn index(p:IVec3)->usize { (p.x.rem_euclid(CHUNK)+CHUNK*(p.z.rem_euclid(CHUNK)+CHUNK*p.y)) as usize }
     fn get(&self,p:IVec3)->Block { self.blocks[Self::index(p)] }
     fn set(&mut self,p:IVec3,b:Block) { let i=Self::index(p); self.blocks[i]=b; }
@@ -95,7 +96,8 @@ fn climate(x:i32,z:i32,seed:u32)->(f32,f32) {
     (noise(x as f32/95.,z as f32/95.,seed.wrapping_add(70)),
      noise(x as f32/120.,z as f32/120.,seed.wrapping_add(71)))
 }
-pub fn terrain_height(x:i32,z:i32,seed:u32)->i32 {
+pub fn terrain_height(x:i32,z:i32,seed:u32)->i32 {terrain_elevation(x,z,seed) as i32}
+pub fn terrain_elevation(x:i32,z:i32,seed:u32)->f32 {
     let (mountain,_)=climate(x,z,seed);
     let ridge=((mountain-0.42).max(0.)*2.0).powi(2);
     let xf=x as f32;let zf=z as f32;
@@ -114,7 +116,7 @@ pub fn terrain_height(x:i32,z:i32,seed:u32)->i32 {
     let r=(xf*xf+zf*zf).sqrt();
     let spawn_weight=(1.-r/22.).clamp(0.,1.);
     let h=carved+(carved.max((SEA_LEVEL+5) as f32)-carved)*spawn_weight;
-    h.clamp(5.,(HEIGHT-9) as f32) as i32
+    h.clamp(5.,(HEIGHT-9) as f32)
 }
 pub fn surface(x:i32,z:i32,h:i32,seed:u32)->Block {
     let (_,moisture)=climate(x,z,seed);
@@ -236,7 +238,9 @@ fn make_versioned_chunk(key:ChunkKey,seed:u32,generator:u32)->Chunk {
     let mut c=Chunk::empty();
     let (x0,z0)=(key.0*CHUNK,key.1*CHUNK);
     for z in z0..z0+CHUNK { for x in x0..x0+CHUNK {
-        let h=terrain_height(x,z,seed);
+        let elevation=terrain_elevation(x,z,seed);
+        let h=elevation as i32;
+        c.elevation[Chunk::column(x,z)]=(elevation*256.).floor() as i32;
         let top=surface(x,z,h,seed);
         for y in 0..=h {
             // Connected noise bands form winding caves. Keep the floor and most surfaces intact.
@@ -359,6 +363,14 @@ impl World {
         if c.get(p)==b{return false;}
         c.set(p,b);self.edits.entry(key).or_default().insert(p,b);true
     }
+    pub fn surface_sample(&self,p:IVec3)->Option<f32>{
+        let c=self.chunks.get(&chunk_key(p.x,p.z))?;
+        let e=c.elevation[Chunk::column(p.x,p.z)];
+        if e<0{return None;}
+        let h=e/256;
+        if p.y!=h&&p.y!=h+1{return None;}
+        Some(e as f32/256.-p.y as f32)
+    }
     pub fn solid(&self,p:IVec3)->bool {
         p.y<0 || !self.loaded(chunk_key(p.x,p.z)) || self.get(p).is_solid()
     }
@@ -368,7 +380,7 @@ impl World {
     }
     pub fn spawn(&self)->Vec3 {
         let y=(0..HEIGHT).rev().find(|&y|self.get(ivec3(0,y,0))!=Block::Air).unwrap_or(0);
-        vec3(0.5,y as f32+1.01,0.5)
+        vec3(0.5,y as f32+if self.smooth(){1.55}else{1.01},0.5)
     }
     #[cfg(test)]
     pub fn blank_chunk(&mut self,key:ChunkKey){self.chunks.insert(key,Chunk::empty());}
