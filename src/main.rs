@@ -14,8 +14,13 @@ use world::{World,Block,HOTBAR,raycast,chunk_key};
 use mesh::{ChunkMeshes,Horizon};
 use player::Player;
 
+fn aa_samples()->i32 {
+    // The window framebuffer is allocated on startup; changing MSAA requires restart.
+    std::env::var("RUSTCRAFT_MSAA").ok().and_then(|v|v.parse::<i32>().ok())
+        .filter(|n|matches!(n,1|2|4|8)).unwrap_or(4)
+}
 fn config()->Conf {
-    Conf{window_title:"RustCraft | Voxel Sandbox".into(),window_width:1280,window_height:720,high_dpi:true,..Default::default()}
+    Conf{sample_count:aa_samples(),window_title:"RustCraft | Voxel Sandbox".into(),window_width:1280,window_height:720,high_dpi:true,..Default::default()}
 }
 
 fn capture(active:bool) { set_cursor_grab(active); show_mouse(!active); }

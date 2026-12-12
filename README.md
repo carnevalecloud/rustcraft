@@ -12,6 +12,21 @@ cargo run --release
 
 On Linux you may need your distribution's OpenGL/X11 development libraries. Run `cargo test` for world generation, meshing-independent ray traversal, and collision tests.
 
+## Anti-aliasing
+
+4× multisample anti-aliasing (MSAA) is requested by default. Pixel-art textures retain nearest-neighbor filtering. To choose a different sample count, restart with the environment variable `RUSTCRAFT_MSAA` set to 1 (off), 2, 4 or 8. Invalid values use 4. Actual support depends on the graphics driver and platform.
+
+Linux/macOS:
+```sh
+RUSTCRAFT_MSAA=8 cargo run --release
+```
+
+Windows PowerShell:
+```powershell
+$env:RUSTCRAFT_MSAA="8"
+cargo run --release
+```
+
 ## Controls
 
 - Select or create a world in the main menu

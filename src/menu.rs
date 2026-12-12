@@ -42,7 +42,7 @@ impl Menu{
         let w=screen_width();let h=screen_height();let pw=(w-28.).min(620.).max(220.);
         let x=(w-pw)/2.;let mut y=(h*0.08).max(24.);
         draw_text("RUSTCRAFT",x,y+39.,52.,Color::from_rgba(208,239,183,255));
-        draw_text("VOXEL SANDBOX  /  0.7.5",x,y+66.,19.,LIGHTGRAY);y+=98.;
+        draw_text("VOXEL SANDBOX  /  0.7.6",x,y+66.,19.,LIGHTGRAY);y+=98.;
         if self.create{
             if field(x,y+15.,pw,"World name",&mut self.name,self.focus==0,48){self.focus=0;}
             if field(x,y+95.,pw,"Seed (number, text, or blank for random)",&mut self.seed,self.focus==1,64){self.focus=1;}
