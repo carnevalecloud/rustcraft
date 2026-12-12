@@ -4,11 +4,12 @@ use std::collections::HashMap;
 
 pub const HEIGHT: i32 = 96;
 pub const SEA_LEVEL:i32=28;
+pub const WATER_SURFACE:f32=0.92;
 pub const CHUNK: i32 = 16;
 pub const RADIUS: i32 = 4;
-pub const DEFAULT_VIEW:i32=20;
+pub const DEFAULT_VIEW:i32=40;
 pub const MIN_VIEW:i32=8;
-pub const MAX_VIEW:i32=32;
+pub const MAX_VIEW:i32=64;
 pub type ChunkKey = (i32,i32);
 pub fn chunk_key(x:i32,z:i32)->ChunkKey { (x.div_euclid(CHUNK),z.div_euclid(CHUNK)) }
 pub fn neighbors((x,z):ChunkKey)->[ChunkKey;4] { [(x-1,z),(x+1,z),(x,z-1),(x,z+1)] }
@@ -251,7 +252,10 @@ impl World {
     pub fn solid(&self,p:IVec3)->bool {
         p.y<0 || !self.loaded(chunk_key(p.x,p.z)) || self.get(p).is_solid()
     }
-    pub fn submerged(&self,position:Vec3)->bool {self.get(position.floor().as_ivec3())==Block::Water}
+    pub fn submerged(&self,position:Vec3)->bool {
+        let p=position.floor().as_ivec3();
+        self.get(p)==Block::Water&&(self.get(p+IVec3::Y)==Block::Water||position.y-(p.y as f32)<WATER_SURFACE)
+    }
     pub fn spawn(&self)->Vec3 {
         let y=(0..HEIGHT).rev().find(|&y|self.get(ivec3(0,y,0))!=Block::Air).unwrap_or(0);
         vec3(0.5,y as f32+1.01,0.5)
@@ -301,6 +305,7 @@ mod tests {
         w.set(ivec3(3,4,4),Block::Water);w.set(ivec3(4,4,4),Block::Stone);
         assert!(!w.solid(ivec3(3,4,4)));
         assert!(w.submerged(vec3(3.5,4.5,4.5)));
+        assert!(!w.submerged(vec3(3.5,4.98,4.5)));
         assert_eq!(raycast(&w,vec3(2.5,4.5,4.5),Vec3::X,5.).unwrap().block,ivec3(4,4,4));
     }
     #[test] fn water_fills_low_columns() {

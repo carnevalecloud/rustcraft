@@ -42,7 +42,7 @@ impl Menu{
         let w=screen_width();let h=screen_height();let pw=(w-28.).min(620.).max(220.);
         let x=(w-pw)/2.;let mut y=(h*0.08).max(24.);
         draw_text("RUSTCRAFT",x,y+39.,52.,Color::from_rgba(208,239,183,255));
-        draw_text("VOXEL SANDBOX  /  0.7.1",x,y+66.,19.,LIGHTGRAY);y+=98.;
+        draw_text("VOXEL SANDBOX  /  0.7.2",x,y+66.,19.,LIGHTGRAY);y+=98.;
         if self.create{
             if field(x,y+15.,pw,"World name",&mut self.name,self.focus==0,48){self.focus=0;}
             if field(x,y+95.,pw,"Seed (number, text, or blank for random)",&mut self.seed,self.focus==1,64){self.focus=1;}
@@ -108,7 +108,7 @@ pub fn pause(name:&str,message:&str,fov:&mut f32,sensitivity:&mut f32,view:&mut 
     draw_text(&format!("Sensitivity: {:.2}x",*sensitivity),x+58.,y+283.,19.,WHITE);
     if button(x+pw-44.,y+260.,44.,32.,"+",*sensitivity<3.){*sensitivity=(*sensitivity+0.25).min(3.);}
     if button(x,y+298.,44.,32.,"-",*view>crate::world::MIN_VIEW){*view=(*view-4).max(crate::world::MIN_VIEW);}
-    draw_text(&format!("View: {} chunks / {} blocks",*view,*view*crate::world::CHUNK),x+53.,y+321.,18.,WHITE);
+    draw_text(&format!("View: {} chunks / {} blocks",*view,*view*crate::world::CHUNK),x+53.,y+321.,17.,WHITE);
     if button(x+pw-44.,y+298.,44.,32.,"+",*view<crate::world::MAX_VIEW){*view=(*view+4).min(crate::world::MAX_VIEW);}
     let mut msg=message.to_string();while measure_text(&msg,None,17,1.).width>pw&&!msg.is_empty(){msg.pop();}
     draw_text(&msg,x,y+364.,17.,Color::from_rgba(240,194,112,255));

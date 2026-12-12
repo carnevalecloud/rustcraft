@@ -1,5 +1,5 @@
 use macroquad::{models::{Mesh,Vertex},prelude::*};
-use crate::world::{Block,World,CHUNK,HEIGHT,SEA_LEVEL,hash,ChunkKey,StreamChanges,terrain_height,surface};
+use crate::world::{Block,World,CHUNK,HEIGHT,SEA_LEVEL,WATER_SURFACE,hash,ChunkKey,StreamChanges,terrain_height,surface};
 use std::collections::{HashMap,HashSet,VecDeque};
 use crate::visual::Atlas;
 
@@ -19,6 +19,10 @@ fn empty_mesh(texture:&Texture2D)->Mesh { Mesh{vertices:Vec::new(),indices:Vec::
 fn adjacent((x,z):ChunkKey)->impl Iterator<Item=ChunkKey> {
     (-1..=1).flat_map(move |dz|(-1..=1).map(move |dx|(x+dx,z+dz)))
 }
+fn water_face_visible(face:usize,adjacent:Block,loaded:bool)->bool{
+    // No hidden faces or fake walls at the streaming frontier; no underside.
+    face!=3&&adjacent==Block::Air&&(face==2||loaded)
+}
 fn ao(w:&World,p:IVec3,n:IVec3,v:[f32;3])->u8 {
     let mut tangent=[IVec3::ZERO;2];let mut i=0;
     for axis in 0..3 {
@@ -34,18 +38,21 @@ fn ao(w:&World,p:IVec3,n:IVec3,v:[f32;3])->u8 {
 // Distant terrain is a coarse heightfield, not a full voxel simulation.
 // Four-block samples keep the horizon inexpensive even at 32 chunks.
 const LOD_STEP:i32=4;
-const LOD_BUDGET:usize=24;
+const LOD_BUDGET:usize=32;
+const REGION:i32=4;
+const NEAR_REGIONS:i32=2;
+const REGION_BUDGET:usize=4;
 fn lod_height(x:i32,z:i32,seed:u32)->(f32,Block){
     let sx=x+LOD_STEP/2;let sz=z+LOD_STEP/2;
     let h=terrain_height(sx,sz,seed);
-    if h<SEA_LEVEL{((SEA_LEVEL+1) as f32,Block::Water)}
+    if h<SEA_LEVEL{(SEA_LEVEL as f32+WATER_SURFACE,Block::Water)}
     else{((h+1) as f32,surface(sx,sz,h,seed))}
 }
-fn lod_mesh(key:ChunkKey,seed:u32,atlas:&Atlas)->Mesh{
-    let mut mesh=empty_mesh(&atlas.texture);
+fn lod_meshes(key:ChunkKey,span:i32,seed:u32,atlas:&Atlas)->Vec<Mesh>{
+    let mut result=Vec::new();let mut mesh=empty_mesh(&atlas.texture);
     let (x0,z0)=(key.0*CHUNK,key.1*CHUNK);
-    for z in (z0..z0+CHUNK).step_by(LOD_STEP as usize){
-        for x in (x0..x0+CHUNK).step_by(LOD_STEP as usize){
+    for z in (z0..z0+span*CHUNK).step_by(LOD_STEP as usize){
+        for x in (x0..x0+span*CHUNK).step_by(LOD_STEP as usize){
             let (top,block)=lod_height(x,z,seed);
             for (f,(n,corners,shade)) in FACES.iter().enumerate(){
                 if f==3{continue;}
@@ -54,6 +61,9 @@ fn lod_mesh(key:ChunkKey,seed:u32,atlas:&Atlas)->Mesh{
                     if neighbor>=top{continue;}
                     neighbor
                 };
+                // Never emit a water cliff over a solid shoreline.
+                if block==Block::Water&&f!=2{continue;}
+                if mesh.indices.len()>=MAX_FACES*6{result.push(std::mem::replace(&mut mesh,empty_mesh(&atlas.texture)));}
                 let base=mesh.vertices.len() as u16;
                 let material=if f!=2&&block!=Block::Water&&block!=Block::Sand{Block::Stone}else{block};
                 let s=*shade*0.96;
@@ -66,7 +76,8 @@ fn lod_mesh(key:ChunkKey,seed:u32,atlas:&Atlas)->Mesh{
             }
         }
     }
-    mesh
+    if !mesh.indices.is_empty(){result.push(mesh);}
+    result
 }
 fn in_view_radius(key:ChunkKey,center:ChunkKey,radius:i32)->bool{
     let dx=key.0 as i64-center.0 as i64;let dz=key.1 as i64-center.1 as i64;
@@ -79,38 +90,74 @@ fn potentially_visible(key:ChunkKey,eye:Vec3,dir:Vec3,range:f32)->bool{
     let horizontal=vec2(delta.x,delta.z).length();
     horizontal<=range+32. && delta.dot(dir)>=-52.
 }
+fn region_key(k:ChunkKey)->ChunkKey{(k.0.div_euclid(REGION),k.1.div_euclid(REGION))}
+fn region_origin(r:ChunkKey)->ChunkKey{(r.0*REGION,r.1*REGION)}
+fn near_region(r:ChunkKey,center:ChunkKey)->bool{
+    let c=region_key(center);
+    (r.0 as i64-c.0 as i64).abs().max((r.1 as i64-c.1 as i64).abs())<=NEAR_REGIONS as i64
+}
+fn region_visible(r:ChunkKey,eye:Vec3,dir:Vec3,range:f32)->bool{
+    let k=region_origin(r);
+    let center=vec3((k.0*CHUNK+REGION*CHUNK/2) as f32,HEIGHT as f32/2.,(k.1*CHUNK+REGION*CHUNK/2) as f32);
+    let delta=center-eye;
+    vec2(delta.x,delta.z).length()<=range+64.&&delta.dot(dir)>=-70.
+}
 pub struct Horizon{
-    chunks:HashMap<ChunkKey,Mesh>,
+    chunks:HashMap<ChunkKey,Vec<Mesh>>,
+    regions:HashMap<ChunkKey,Vec<Mesh>>,
     queue:VecDeque<ChunkKey>,
+    region_queue:VecDeque<ChunkKey>,
     target:Option<(ChunkKey,i32)>,
 }
 impl Horizon{
-    pub fn new()->Self{Self{chunks:HashMap::new(),queue:VecDeque::new(),target:None}}
+    pub fn new()->Self{Self{chunks:HashMap::new(),regions:HashMap::new(),queue:VecDeque::new(),region_queue:VecDeque::new(),target:None}}
     pub fn update(&mut self,w:&World,atlas:&Atlas,center:ChunkKey,radius:i32){
         if self.target!=Some((center,radius)){
             self.target=Some((center,radius));
-            self.chunks.retain(|&k,_|in_view_radius(k,center,radius+1));
+            let rc=region_key(center);
+            let rr=(radius+REGION-1)/REGION+1;
+            self.chunks.retain(|&k,_|near_region(region_key(k),center));
+            self.regions.retain(|&r,_|in_view_radius(r,rc,rr+1));
             let mut missing=Vec::new();
-            for z in center.1-radius-2..=center.1+radius+2{
-                for x in center.0-radius-2..=center.0+radius+2{
-                    let k=(x,z);
-                    if in_view_radius(k,center,radius)&&!self.chunks.contains_key(&k){
-                        missing.push(k);
-                    }
+            for rz in rc.1-NEAR_REGIONS..=rc.1+NEAR_REGIONS{
+                for rx in rc.0-NEAR_REGIONS..=rc.0+NEAR_REGIONS{
+                    let o=region_origin((rx,rz));
+                    for z in o.1..o.1+REGION{for x in o.0..o.0+REGION{
+                        let k=(x,z);
+                        if in_view_radius(k,center,radius)&&!self.chunks.contains_key(&k){missing.push(k);}
+                    }}
                 }
             }
             missing.sort_unstable_by_key(|&(x,z)|{let dx=x-center.0;let dz=z-center.1;(dx*dx+dz*dz,x,z)});
             self.queue=missing.into();
+            let mut regions=Vec::new();
+            for z in rc.1-rr..=rc.1+rr{for x in rc.0-rr..=rc.0+rr{
+                let r=(x,z);
+                if in_view_radius(r,rc,rr)&&!self.regions.contains_key(&r){regions.push(r);}
+            }}
+            regions.sort_unstable_by_key(|&(x,z)|{let dx=x-rc.0;let dz=z-rc.1;(dx*dx+dz*dz,x,z)});
+            self.region_queue=regions.into();
         }
         for _ in 0..LOD_BUDGET{
             let Some(k)=self.queue.pop_front() else{break;};
-            self.chunks.insert(k,lod_mesh(k,w.seed(),atlas));
+            self.chunks.insert(k,lod_meshes(k,1,w.seed(),atlas));
+        }
+        for _ in 0..REGION_BUDGET{
+            let Some(r)=self.region_queue.pop_front() else{break;};
+            self.regions.insert(r,lod_meshes(region_origin(r),REGION,w.seed(),atlas));
         }
     }
-    pub fn count(&self)->usize{self.chunks.len()}
+    pub fn count(&self)->usize{self.chunks.len()+self.regions.len()*((REGION*REGION) as usize)}
     pub fn draw(&self,full:&ChunkMeshes,eye:Vec3,dir:Vec3,range:f32){
-        for (&k,m) in &self.chunks{
-            if !full.chunks.contains_key(&k)&&potentially_visible(k,eye,dir,range){draw_mesh(m);}
+        let Some((center,_))=self.target else{return;};
+        for (&r,meshes) in &self.regions{
+            if !near_region(r,center)&&region_visible(r,eye,dir,range){
+                // The full-detail radius fits entirely within the near region grid.
+                for m in meshes{draw_mesh(m);}
+            }
+        }
+        for (&k,meshes) in &self.chunks{
+            if !full.chunks.contains_key(&k)&&potentially_visible(k,eye,dir,range){for m in meshes{draw_mesh(m);}}
         }
     }
 }
@@ -136,14 +183,17 @@ impl ChunkMeshes {
                         if y==0 && f==3 { continue; }
                         let adjacent=w.get(p+ivec3(n[0],n[1],n[2]));
                         if block==Block::Water {
-                            if adjacent!=Block::Air {continue;}
+                            let above=w.get(p+IVec3::Y);
+                            let neighbor=p+ivec3(n[0],n[1],n[2]);
+                            if !water_face_visible(f,adjacent,w.loaded(crate::world::chunk_key(neighbor.x,neighbor.z))){continue;}
                             if water_mesh.indices.len()>=MAX_FACES*6 {
                                 water_result.push(std::mem::replace(&mut water_mesh,empty_mesh(&self.atlas.texture)));
                             }
                             let base=water_mesh.vertices.len() as u16;
                             for (i,v) in corners.iter().enumerate(){
                                 let uv=Atlas::uv(block,f,i);
-                                water_mesh.vertices.push(Vertex::new(x as f32+v[0],y as f32+v[1],z as f32+v[2],uv.x,uv.y,Color::new(*shade,*shade,*shade,0.64)));
+                                let height=if above==Block::Water{v[1]}else{v[1]*WATER_SURFACE};
+                                water_mesh.vertices.push(Vertex::new(x as f32+v[0],y as f32+height,z as f32+v[2],uv.x,uv.y,Color::new(*shade,*shade,*shade,0.64)));
                             }
                             water_mesh.indices.extend_from_slice(&[base,base+1,base+2,base,base+2,base+3]);
                             continue;
@@ -211,5 +261,7 @@ impl ChunkMeshes {
 mod lod_tests{
     use super::*;
     #[test] fn radius_is_radial(){assert!(in_view_radius((20,0),(0,0),20));assert!(!in_view_radius((20,20),(0,0),20));assert!(in_view_radius((-20,0),(0,0),20));assert!(!in_view_radius((625000,625000),(0,0),20));}
+    #[test] fn water_faces_respect_land_and_chunk_boundaries(){assert!(!water_face_visible(2,Block::Sand,true));assert!(!water_face_visible(0,Block::Water,true));assert!(!water_face_visible(0,Block::Air,false));assert!(!water_face_visible(3,Block::Air,true));assert!(water_face_visible(2,Block::Air,true));assert!(water_face_visible(0,Block::Air,true));}
+    #[test] fn full_chunks_fit_near_region(){for x in -8..8{for z in -8..8{for dx in -5..=5{for dz in -5..=5{assert!(near_region(region_key((x+dx,z+dz)),(x,z)));}}}}}
     #[test] fn sample_is_deterministic(){assert_eq!(lod_height(-4,0,42),lod_height(-4,0,42));assert!(lod_height(0,0,42).0>SEA_LEVEL as f32);}
 }

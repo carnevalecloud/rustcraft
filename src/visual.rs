@@ -118,7 +118,7 @@ void main() {
     vec3 c=texture2D(Texture,uv).rgb*color.rgb*LightColor;
     float d=length((world_pos-Eye)/128.0)*128.0;
     float fog=smoothstep(FogRange.x,FogRange.y,d);
-    float ripple=sin(world_pos.x*1.7+world_pos.z*0.9+Clock*1.8)*0.045;
+    float ripple=sin(world_pos.x*1.7+world_pos.z*0.9+Clock*1.8)*0.018;
     c+=vec3(ripple)*WaterPass;
     gl_FragColor=vec4(mix(c,FogColor,fog),mix(1.0,color.a,WaterPass));
 }
@@ -126,7 +126,7 @@ void main() {
 fn terrain_material(water:bool)->Option<Material> {
     load_material(ShaderSource::Glsl{vertex:VERTEX,fragment:FRAGMENT},MaterialParams{
         pipeline_params:PipelineParams{
-            depth_write:!water,depth_test:Comparison::LessOrEqual,
+            depth_write:true,depth_test:if water{Comparison::Less}else{Comparison::LessOrEqual},
             color_blend:if water {Some(BlendState::new(Equation::Add,BlendFactor::Value(BlendValue::SourceAlpha),BlendFactor::OneMinusValue(BlendValue::SourceAlpha)))}else{None},
             ..Default::default()
         },

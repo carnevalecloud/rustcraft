@@ -156,7 +156,7 @@ async fn play(path:PathBuf,name:String,mut world:World,mut player:Player,time:f3
         let eye=player.eye();
         let underwater=world.submerged(eye);
         clear_background(atmosphere.backdrop(underwater));
-        set_camera(&Camera3D{position:eye,target:eye+player.direction(),up:Vec3::Y,fovy:fov.to_radians(),z_far:range*2.2+80.,..Default::default()});
+        set_camera(&Camera3D{position:eye,target:eye+player.direction(),up:Vec3::Y,fovy:fov.to_radians(),z_near:0.12,z_far:range*2.2+80.,..Default::default()});
         if !underwater{atmosphere.celestial(eye,range);}
         atmosphere.begin(eye,underwater,false,range);
         let draw_range=if underwater{32.}else{range};
