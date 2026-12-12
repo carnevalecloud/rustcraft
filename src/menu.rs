@@ -23,7 +23,7 @@ fn field(x:f32,y:f32,w:f32,label:&str,value:&mut String,focused:bool,max:usize)-
     let (mx,my)=mouse_position();
     Rect::new(x,y,w,38.).contains(vec2(mx,my))&&is_mouse_button_pressed(MouseButton::Left)
 }
-pub enum Action{Create(String,u32,Mode),Load(PathBuf),Quit}
+pub enum Action{Create(String,u32,Mode),Load(PathBuf),Graphics,Quit}
 pub struct Menu{
     entries:Vec<save::Entry>,selected:Option<usize>,page:usize,create:bool,confirm:bool,
     name:String,seed:String,mode:Mode,focus:u8,pub message:String,
@@ -42,7 +42,7 @@ impl Menu{
         let w=screen_width();let h=screen_height();let pw=(w-28.).min(620.).max(220.);
         let x=(w-pw)/2.;let mut y=(h*0.08).max(24.);
         draw_text("RUSTCRAFT",x,y+39.,52.,Color::from_rgba(208,239,183,255));
-        draw_text("VOXEL SANDBOX  /  0.7.7",x,y+66.,19.,LIGHTGRAY);y+=98.;
+        draw_text("VOXEL SANDBOX  /  0.8.0",x,y+66.,19.,LIGHTGRAY);y+=98.;
         if self.create{
             if field(x,y+15.,pw,"World name",&mut self.name,self.focus==0,48){self.focus=0;}
             if field(x,y+95.,pw,"Seed (number, text, or blank for random)",&mut self.seed,self.focus==1,64){self.focus=1;}
@@ -82,7 +82,8 @@ impl Menu{
                     self.refresh();
                 }else{self.confirm=true;self.message="Click Confirm delete again to permanently delete this world.".into();}
             }
-            if button(x,y+46.,pw,34.,"Quit",true){return Some(Action::Quit);}
+            if button(x,y+46.,(pw-8.)/2.,34.,"Graphics",true){return Some(Action::Graphics);}
+            if button(x+(pw+8.)/2.,y+46.,(pw-8.)/2.,34.,"Quit",true){return Some(Action::Quit);}
         }
         let mut msg=self.message.clone();while measure_text(&msg,None,17,1.).width>pw&&!msg.is_empty(){msg.pop();}
         draw_text(&msg,x,h-13.,17.,Color::from_rgba(240,194,112,255));
@@ -91,8 +92,8 @@ impl Menu{
 }
 
 #[derive(Clone,Copy)]
-pub enum PauseAction{Resume,Save,Exit,None}
-pub fn pause(name:&str,message:&str,fov:&mut f32,sensitivity:&mut f32,view:&mut i32)->PauseAction{
+pub enum PauseAction{Resume,Save,Exit,Graphics,None}
+pub fn pause(name:&str,message:&str,fov:&mut f32,sensitivity:&mut f32)->PauseAction{
     let w=screen_width();let h=screen_height();let pw=(w-20.).min(380.);let x=(w-pw)/2.;let y=(h-410.)/2.;
     draw_rectangle(0.,0.,w,h,Color::new(0.025,0.04,0.07,0.80));
     draw_text("PAUSED",x,y+34.,40.,WHITE);
@@ -107,10 +108,55 @@ pub fn pause(name:&str,message:&str,fov:&mut f32,sensitivity:&mut f32,view:&mut 
     if button(x,y+260.,44.,32.,"-",*sensitivity>0.5){*sensitivity=(*sensitivity-0.25).max(0.5);}
     draw_text(&format!("Sensitivity: {:.2}x",*sensitivity),x+58.,y+283.,19.,WHITE);
     if button(x+pw-44.,y+260.,44.,32.,"+",*sensitivity<3.){*sensitivity=(*sensitivity+0.25).min(3.);}
-    if button(x,y+298.,44.,32.,"-",*view>crate::world::MIN_VIEW){*view=(*view-8).max(crate::world::MIN_VIEW);}
-    draw_text(&format!("View: {} chunks / {} blocks",*view,*view*crate::world::CHUNK),x+53.,y+321.,17.,WHITE);
-    if button(x+pw-44.,y+298.,44.,32.,"+",*view<crate::world::MAX_VIEW){*view=(*view+8).min(crate::world::MAX_VIEW);}
+    if button(x,y+298.,pw,34.,"Graphics settings",true){return PauseAction::Graphics;}
     let mut msg=message.to_string();while measure_text(&msg,None,17,1.).width>pw&&!msg.is_empty(){msg.pop();}
     draw_text(&msg,x,y+364.,17.,Color::from_rgba(240,194,112,255));
     PauseAction::None
+}
+
+fn toggle_row(x:f32,y:f32,w:f32,h:f32,label:&str,value:&mut bool){
+    draw_text(label,x,y+h*0.70,19.,WHITE);
+    if button(x+w-112.,y,112.,h,if *value{"On"}else{"Off"},true){*value=!*value;}
+}
+pub fn graphics_panel(g:&mut crate::graphics::Graphics,startup_msaa:i32,message:&mut String)->bool{
+    use crate::graphics::{Graphics,Preset};
+    let w=screen_width();let h=screen_height();let pw=(w-24.).min(560.);
+    let x=(w-pw)/2.;let top=((h-580.)/2.).max(10.);
+    let row=((h-top-190.)/8.).clamp(26.,42.);
+    draw_rectangle(0.,0.,w,h,Color::new(0.025,0.04,0.07,0.97));
+    draw_text("GRAPHICS",x,top+31.,36.,WHITE);
+    draw_text(&format!("Quality preset: {}",g.label()),x,top+54.,18.,LIGHTGRAY);
+    let bw=(pw-18.)/4.;
+    for (i,(p,label)) in [(Preset::Low,"Low"),(Preset::Medium,"Medium"),(Preset::High,"High"),(Preset::Ultra,"Ultra")].into_iter().enumerate(){
+        if button(x+i as f32*(bw+6.),top+64.,bw,34.,label,*g!=Graphics::preset(p)){*g=Graphics::preset(p);}
+    }
+    let mut y=top+109.;
+    draw_text("Render distance",x,y+row*0.7,19.,WHITE);
+    if button(x+pw-186.,y,36.,row-4.,"-",g.view>crate::world::MIN_VIEW){g.view=(g.view-8).max(crate::world::MIN_VIEW);}
+    draw_text(&format!("{} blocks",g.view*crate::world::CHUNK),x+pw-145.,y+row*0.68,18.,WHITE);
+    if button(x+pw-36.,y,36.,row-4.,"+",g.view<crate::world::MAX_VIEW){g.view=(g.view+8).min(crate::world::MAX_VIEW);}
+    y+=row;
+    draw_text("Anti-aliasing (restart)",x,y+row*0.7,19.,WHITE);
+    let label=if g.msaa==1{"Off".to_string()}else{format!("{}x MSAA",g.msaa)};
+    if button(x+pw-112.,y,112.,row-4.,&label,true){g.msaa=match g.msaa{1=>2,2=>4,4=>8,_=>1};}
+    y+=row;
+    draw_text("Terrain shading",x,y+row*0.7,19.,WHITE);
+    if button(x+pw-112.,y,112.,row-4.,g.shading.label(),true){g.shading=g.shading.next();}
+    y+=row;
+    toggle_row(x,y,pw,row-4.,"Ambient occlusion",&mut g.ambient_occlusion);y+=row;
+    toggle_row(x,y,pw,row-4.,"Atmospheric sky",&mut g.atmospheric_sky);y+=row;
+    draw_text("Cloud quality",x,y+row*0.7,19.,WHITE);
+    if button(x+pw-112.,y,112.,row-4.,g.clouds.label(),g.atmospheric_sky){g.clouds=g.clouds.next();}y+=row;
+    toggle_row(x,y,pw,row-4.,"Water reflections / highlights",&mut g.water_effects);y+=row;
+    toggle_row(x,y,pw,row-4.,"Clearer distant fog",&mut g.extended_fog);y+=row;
+    let note=if g.msaa!=startup_msaa{"Restart required for MSAA changes."}else{"MSAA requested at startup; other settings apply live."};
+    draw_text(note,x,y+17.,15.,LIGHTGRAY);
+    if std::env::var("RUSTCRAFT_MSAA").ok().and_then(|v|v.parse::<i32>().ok()).map(|v|matches!(v,1|2|4|8)).unwrap_or(false){
+        draw_text("RUSTCRAFT_MSAA environment override is active.",x,y+34.,15.,ORANGE);
+    }
+    if button(x,y+40.,pw,34.,"Save & back",true)||is_key_pressed(KeyCode::Escape){
+        match g.save(){Ok(())=>return true,Err(e)=>*message=format!("Could not save graphics settings: {}",e)}
+    }
+    if !message.is_empty(){let mut msg=message.clone();while measure_text(&msg,None,15,1.).width>pw&&!msg.is_empty(){msg.pop();}draw_text(&msg,x,(y+91.).min(h-5.),15.,ORANGE);}
+    false
 }

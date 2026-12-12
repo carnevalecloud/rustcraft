@@ -120,6 +120,9 @@ uniform vec3 SunDirection;
 uniform vec2 FogRange;
 uniform float WaterPass;
 uniform float Clock;
+uniform float Enhanced;
+uniform float AOEnabled;
+uniform float WaterFX;
 void main() {
     vec3 n=normalize(face_light.xyz+vec3(0.00001));
     float sky=clamp(face_light.w,0.035,1.0);
@@ -129,9 +132,13 @@ void main() {
     // Keep a minimum cool cave ambient, but strongly attenuate direct light under roofs.
     vec3 light=vec3(0.018,0.024,0.037)+AmbientColor*hemi*sky+SunColor*diffuse*sky*sky;
     // Approximate linear lighting, then encode to display gamma.
-    vec3 c=sqrt(max(tex*tex*light,vec3(0.0)))*color.rgb;
+    vec3 c=sqrt(max(tex*tex*light,vec3(0.0)));
+    if(Enhanced<0.5){c=tex*sqrt(max(AmbientColor+SunColor*0.60,vec3(0.04)))*(0.72+0.28*max(n.y,0.0));}
+    c*=mix(vec3(1.0),color.rgb,AOEnabled);
     float alpha=1.0;
     if(WaterPass>0.5){
+        alpha=color.a;
+        if(WaterFX>0.5){
         highp vec3 view_dir=normalize(Eye-world_pos+vec3(0.00001));
         highp float wave=sin(world_pos.x*1.35+world_pos.z*0.75+Clock*1.3);
         vec3 ripple=normalize(n+vec3(wave*0.08,0.0,sin(world_pos.z*1.7-Clock)*0.08));
@@ -140,6 +147,7 @@ void main() {
         float spec=pow(max(dot(ripple,half_dir),0.0),48.0)*sky;
         c=mix(c,FogColor,0.32*fresnel)+SunColor*spec*0.25;
         alpha=clamp(color.a+0.18*fresnel,0.0,1.0);
+        }
     }
     highp float d=length((world_pos-Eye)/128.0)*128.0;
     float fog=smoothstep(FogRange.x,FogRange.y,d);
@@ -153,7 +161,7 @@ fn terrain_material(water:bool)->Option<Material> {
             color_blend:if water {Some(BlendState::new(Equation::Add,BlendFactor::Value(BlendValue::SourceAlpha),BlendFactor::OneMinusValue(BlendValue::SourceAlpha)))}else{None},
             ..Default::default()
         },
-        uniforms:vec![UniformDesc::new("Eye",UniformType::Float3),UniformDesc::new("FogColor",UniformType::Float3),UniformDesc::new("AmbientColor",UniformType::Float3),UniformDesc::new("SunColor",UniformType::Float3),UniformDesc::new("SunDirection",UniformType::Float3),UniformDesc::new("FogRange",UniformType::Float2),UniformDesc::new("WaterPass",UniformType::Float1),UniformDesc::new("Clock",UniformType::Float1)],
+        uniforms:vec![UniformDesc::new("Eye",UniformType::Float3),UniformDesc::new("FogColor",UniformType::Float3),UniformDesc::new("AmbientColor",UniformType::Float3),UniformDesc::new("SunColor",UniformType::Float3),UniformDesc::new("SunDirection",UniformType::Float3),UniformDesc::new("FogRange",UniformType::Float2),UniformDesc::new("WaterPass",UniformType::Float1),UniformDesc::new("Clock",UniformType::Float1),UniformDesc::new("Enhanced",UniformType::Float1),UniformDesc::new("AOEnabled",UniformType::Float1),UniformDesc::new("WaterFX",UniformType::Float1)],
         ..Default::default()
     }).map_err(|e|eprintln!("Terrain shader unavailable: {:?}",e)).ok()
 }
@@ -181,6 +189,7 @@ uniform vec3 SunDirection;
 uniform float Day;
 uniform float Twilight;
 uniform float CloudClock;
+uniform float CloudQuality;
 float rand2(vec2 p){
     vec3 q=fract(vec3(p.xyx)*0.1031);
     q+=dot(q,q.yzx+33.33);
@@ -228,15 +237,16 @@ void main(){
     col=mix(col,moon,moon_disc*moon_visibility);
     // Three horizontal slices form a cheap stylized cloud slab, with darker
     // undersides and warmer sun-facing edges. These are sky visuals, not blocks.
-    if(d.y>0.018 && Eye.y<112.0){
+    if(CloudQuality>0.5 && d.y>0.018 && Eye.y<112.0){
         float near_t=(112.0-Eye.y)/d.y;
         float fade=1.0-smoothstep(1000.0,2400.0,near_t);
         if(fade>0.001){
             vec2 wind=vec2(CloudClock*0.85,CloudClock*0.28);
             vec2 base=Eye.xz+d.xz*near_t-wind;
             float lower=cloud_field(base);
-            float middle=cloud_field(base+d.xz*(4.0/d.y));
-            float upper=cloud_field(base+d.xz*(8.0/d.y));
+            float middle=0.0;
+            float upper=0.0;
+            if(CloudQuality>1.5){middle=cloud_field(base+d.xz*(4.0/d.y));upper=cloud_field(base+d.xz*(8.0/d.y));}
             float a0=smoothstep(0.54,0.57,lower);
             float a1=smoothstep(0.57,0.60,middle);
             float a2=smoothstep(0.60,0.63,upper);
@@ -263,7 +273,7 @@ fn sky_material()->Option<Material>{
             UniformDesc::new("SunDirection",UniformType::Float3),
             UniformDesc::new("Day",UniformType::Float1),
             UniformDesc::new("Twilight",UniformType::Float1),
-            UniformDesc::new("CloudClock",UniformType::Float1)
+            UniformDesc::new("CloudClock",UniformType::Float1),UniformDesc::new("CloudQuality",UniformType::Float1)
         ],
         ..Default::default()
     }).map_err(|e|eprintln!("Sky shader unavailable: {:?}",e)).ok()
@@ -299,7 +309,7 @@ impl Atmosphere {
     pub fn backdrop(&self,underwater:bool)->Color {
         if underwater {let d=self.daylight();Color::new(0.025+0.055*d,0.11+0.18*d,0.18+0.24*d,1.)}else{self.sky()}
     }
-    pub fn begin(&self,eye:Vec3,underwater:bool,water_pass:bool,range:f32) {
+    pub fn begin(&self,eye:Vec3,underwater:bool,water_pass:bool,range:f32,graphics:&crate::graphics::Graphics) {
         let material=if water_pass{&self.water}else{&self.material};
         if let Some(m)=material {
             let sky=self.backdrop(underwater);let day=self.daylight();
@@ -314,15 +324,18 @@ impl Atmosphere {
             m.set_uniform("AmbientColor",ambient*tint);
             m.set_uniform("SunColor",(sunlight+moonlight)*tint);
             m.set_uniform("SunDirection",if direction.y>=0.{direction}else{-direction});
-            m.set_uniform("FogRange",if underwater{vec2(2.,17.)}else{vec2(range*0.78,range)});
+            m.set_uniform("FogRange",if underwater{vec2(2.,17.)}else{vec2(range*if graphics.extended_fog{0.78}else{0.48},range)});
             m.set_uniform("WaterPass",if water_pass{1.0f32}else{0.0f32});
             m.set_uniform("Clock",get_time() as f32%10000.);
+            m.set_uniform("Enhanced",if graphics.shading==crate::graphics::Shading::Enhanced{1.0f32}else{0.0f32});
+            m.set_uniform("AOEnabled",if graphics.ambient_occlusion{1.0f32}else{0.0f32});
+            m.set_uniform("WaterFX",if graphics.water_effects{1.0f32}else{0.0f32});
             gl_use_material(m);
         }
     }
     pub fn end(&self){gl_use_default_material();}
-    pub fn celestial(&self,eye:Vec3,range:f32) {
-        if let Some(m)=&self.sky_material{
+    pub fn celestial(&self,eye:Vec3,range:f32,graphics:&crate::graphics::Graphics) {
+        if let Some(m)=self.sky_material.as_ref().filter(|_|graphics.atmospheric_sky){
             let (horizon,zenith)=self.sky_palette();
             m.set_uniform("Eye",eye);
             m.set_uniform("HorizonColor",horizon);
@@ -331,6 +344,7 @@ impl Atmosphere {
             m.set_uniform("Day",self.daylight());
             m.set_uniform("Twilight",self.twilight());
             m.set_uniform("CloudClock",self.cloud_clock);
+            m.set_uniform("CloudQuality",graphics.clouds.level());
             gl_use_material(m);
             // All cube faces fit well inside the far clip; opaque terrain is
             // rendered afterwards with its own depth-writing material.

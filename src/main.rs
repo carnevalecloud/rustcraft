@@ -7,6 +7,8 @@ mod save;
 mod menu;
 mod inventory;
 mod survival;
+mod graphics;
+use graphics::Graphics;
 use inventory::{Session,Item};
 use std::path::PathBuf;
 use visual::{Atlas,Atmosphere};
@@ -14,11 +16,7 @@ use world::{World,Block,HOTBAR,raycast,chunk_key};
 use mesh::{ChunkMeshes,Horizon};
 use player::Player;
 
-fn aa_samples()->i32 {
-    // The window framebuffer is allocated on startup; changing MSAA requires restart.
-    std::env::var("RUSTCRAFT_MSAA").ok().and_then(|v|v.parse::<i32>().ok())
-        .filter(|n|matches!(n,1|2|4|8)).unwrap_or(4)
-}
+fn aa_samples()->i32 {Graphics::load().startup_msaa()}
 fn config()->Conf {
     Conf{sample_count:aa_samples(),window_title:"RustCraft | Voxel Sandbox".into(),window_width:1280,window_height:720,high_dpi:true,..Default::default()}
 }
@@ -30,10 +28,17 @@ fn key(k:KeyCode)->f32 { if is_key_down(k){1.}else{0.} }
 async fn main() {
     capture(false);
     let mut menu=menu::Menu::new();
-    let mut fov=72.0f32;let mut sensitivity=1.0f32;let mut view=world::DEFAULT_VIEW;
+    let mut fov=72.0f32;let mut sensitivity=1.0f32;
+    let mut graphics=Graphics::load();let startup_msaa=graphics.startup_msaa();let mut graphics_open=false;let mut graphics_message=String::new();
     loop{
         set_default_camera();
+        if graphics_open{
+            clear_background(Color::from_rgba(22,34,40,255));
+            if menu::graphics_panel(&mut graphics,startup_msaa,&mut graphics_message){graphics_open=false;}
+            next_frame().await;continue;
+        }
         match menu.draw(){
+            Some(menu::Action::Graphics)=>{graphics_open=true;graphics_message.clear();}
             Some(menu::Action::Quit)=>break,
             Some(menu::Action::Create(name,seed,mode))=>{
                 match save::new_path(){
@@ -42,7 +47,7 @@ async fn main() {
                         let session=Session::new(mode);
                         let data=save::Save::capture(&name,&w,&p,0.27,0,&session);
                         match save::write(&path,&data){
-                            Ok(())=>{next_frame().await;play(path,name,w,p,0.27,0,session,&mut fov,&mut sensitivity,&mut view).await;menu.refresh();}
+                            Ok(())=>{next_frame().await;play(path,name,w,p,0.27,0,session,&mut fov,&mut sensitivity,&mut graphics,startup_msaa).await;menu.refresh();}
                             Err(e)=>menu.message=e.to_string(),
                         }
                     }
@@ -51,7 +56,7 @@ async fn main() {
             }
             Some(menu::Action::Load(path))=>{
                 match save::read(&path){
-                    Ok(s)=>{let (w,p)=s.restore();next_frame().await;play(path,s.name,w,p,s.time.rem_euclid(1.),s.selected,s.session,&mut fov,&mut sensitivity,&mut view).await;menu.refresh();}
+                    Ok(s)=>{let (w,p)=s.restore();next_frame().await;play(path,s.name,w,p,s.time.rem_euclid(1.),s.selected,s.session,&mut fov,&mut sensitivity,&mut graphics,startup_msaa).await;menu.refresh();}
                     Err(e)=>menu.message=e.to_string(),
                 }
             }
@@ -60,7 +65,7 @@ async fn main() {
         next_frame().await;
     }
 }
-async fn play(path:PathBuf,name:String,mut world:World,mut player:Player,time:f32,mut selected:usize,mut session:Session,fov:&mut f32,sensitivity:&mut f32,view:&mut i32){
+async fn play(path:PathBuf,name:String,mut world:World,mut player:Player,time:f32,mut selected:usize,mut session:Session,fov:&mut f32,sensitivity:&mut f32,graphics:&mut Graphics,startup_msaa:i32){
     let mut meshes=ChunkMeshes::new(&world);
     let mut horizon=Horizon::new();
     let mut atmosphere=Atmosphere::new();
@@ -71,12 +76,14 @@ async fn play(path:PathBuf,name:String,mut world:World,mut player:Player,time:f3
     let mut skip_input=true;
     let mut last_save=get_time();
     let mut message=String::new();
+    let mut graphics_open=false;let mut graphics_message=String::new();
     let mut inventory_open=false;let mut swap=None;let mut recipe_page=0;
     let mut mining:Option<(IVec3,Option<Item>,f32)>=None;
     let keys=[KeyCode::Key1,KeyCode::Key2,KeyCode::Key3,KeyCode::Key4,KeyCode::Key5,KeyCode::Key6,KeyCode::Key7,KeyCode::Key8];
     loop {
         let dt=get_frame_time().min(0.05);
         if !session.creative()&&session.vitals.dead(){active=false;capture(false);}
+        else if graphics_open { /* graphics panel owns Escape */ }
         else if inventory_open && (is_key_pressed(KeyCode::Escape)||is_key_pressed(KeyCode::E)) {
             inventory_open=false;active=true;capture(true);skip_input=true;swap=None;
         } else if active && !session.creative() && is_key_pressed(KeyCode::E){
@@ -155,15 +162,15 @@ async fn play(path:PathBuf,name:String,mut world:World,mut player:Player,time:f3
         let center=chunk_key(player.feet.x.floor() as i32,player.feet.z.floor() as i32);
         let changes=world.stream(center);
         meshes.sync(&world,changes);
-        horizon.update(&world,&meshes.atlas,center,*view);
-        let range=(*view*world::CHUNK) as f32;
+        horizon.update(&world,&meshes.atlas,center,graphics.view);
+        let range=(graphics.view*world::CHUNK) as f32;
         let direction=player.direction();
         let eye=player.eye();
         let underwater=world.submerged(eye);
         clear_background(atmosphere.backdrop(underwater));
         set_camera(&Camera3D{position:eye,target:eye+player.direction(),up:Vec3::Y,fovy:fov.to_radians(),z_near:0.12,z_far:range*2.2+80.,..Default::default()});
-        if !underwater{atmosphere.celestial(eye,range);}
-        atmosphere.begin(eye,underwater,false,range);
+        if !underwater{atmosphere.celestial(eye,range,graphics);}
+        atmosphere.begin(eye,underwater,false,range,graphics);
         let draw_range=if underwater{32.}else{range};
         if !underwater{horizon.draw(&meshes,eye,direction,range);}
         meshes.draw(eye,direction,draw_range);
@@ -172,12 +179,12 @@ async fn play(path:PathBuf,name:String,mut world:World,mut player:Player,time:f3
         if let Some(hit)=raycast(&world,eye,player.direction(),6.) {
             draw_cube_wires(hit.block.as_vec3()+Vec3::splat(0.5),Vec3::splat(1.006),BLACK);
         }
-        atmosphere.begin(eye,underwater,true,range);
+        atmosphere.begin(eye,underwater,true,range,graphics);
         meshes.draw_water(eye,direction,draw_range);
         atmosphere.end();
         set_default_camera();
         if underwater{draw_rectangle(0.,0.,screen_width(),screen_height(),Color::new(0.02,0.22,0.34,0.11));}
-        hud(&player,selected,world.count(),horizon.count(),*view,&meshes.atlas,&atmosphere,underwater,&session,mining.map(|(_,_,v)|v));
+        hud(&player,selected,world.count(),horizon.count(),graphics.view,&meshes.atlas,&atmosphere,underwater,&session,mining.map(|(_,_,v)|v));
         if active && message.starts_with("Save failed"){draw_text("Save failed! Pause to retry.",12.,screen_height()-95.,20.,ORANGE);}
         if !session.creative()&&session.vitals.dead(){
             draw_rectangle(0.,0.,screen_width(),screen_height(),Color::new(0.20,0.02,0.02,0.78));
@@ -200,8 +207,10 @@ async fn play(path:PathBuf,name:String,mut world:World,mut player:Player,time:f3
             let table=inventory::nearby_table(&world,player.eye());
             let furnace=inventory::nearby_furnace(&world,player.eye());
             inventory::panel(&mut session.inventory,&meshes.atlas,table,furnace,&mut swap,&mut recipe_page);
+        }else if graphics_open{
+            if menu::graphics_panel(graphics,startup_msaa,&mut graphics_message){graphics_open=false;}
         }else if !active{
-            let action=menu::pause(&name,&message,fov,sensitivity,view);
+            let action=menu::pause(&name,&message,fov,sensitivity);
             match action{
                 menu::PauseAction::Resume=>{active=true;capture(true);skip_input=true;}
                 menu::PauseAction::Save|menu::PauseAction::Exit=>{
@@ -213,6 +222,7 @@ async fn play(path:PathBuf,name:String,mut world:World,mut player:Player,time:f3
                         Err(e)=>message=format!("Save failed: {}",e)
                     }
                 }
+                menu::PauseAction::Graphics=>{graphics_open=true;graphics_message.clear();}
                 menu::PauseAction::None=>{}
             }
         }

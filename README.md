@@ -12,9 +12,13 @@ cargo run --release
 
 On Linux you may need your distribution's OpenGL/X11 development libraries. Run `cargo test` for world generation, meshing-independent ray traversal, and collision tests.
 
+## Graphics settings
+
+Open Graphics from the world menu or pause screen. Low, Medium, High and Ultra presets set render distance, MSAA, shading, vertex ambient shading, atmospheric sky, cloud quality, water highlights and fog. High is the default (1280 blocks and 4× MSAA); Ultra extends to 2048 blocks and requests 8× MSAA. Individual controls create a custom preset. Save & back (or Escape) stores settings in `rustcraft-graphics.json` in the working directory. All settings except MSAA apply live; MSAA is allocated on startup. An environment override takes precedence if set. Basic shading avoids directional/exposure calculations in the final color; disabling ambient occlusion also disables baked vertex tint. Clouds require the atmospheric sky. Water effects are approximate highlights, not scene reflections.
+
 ## Anti-aliasing
 
-4× multisample anti-aliasing (MSAA) is requested by default. Pixel-art textures retain nearest-neighbor filtering. To choose a different sample count, restart with the environment variable `RUSTCRAFT_MSAA` set to 1 (off), 2, 4 or 8. Invalid values use 4. Actual support depends on the graphics driver and platform.
+4× multisample anti-aliasing (MSAA) is requested by the default High preset. Pixel-art textures retain nearest-neighbor filtering. To choose a different sample count, restart with the environment variable `RUSTCRAFT_MSAA` set to 1 (off), 2, 4 or 8. Invalid environment overrides use the saved setting. Actual support depends on the graphics driver and platform.
 
 Linux/macOS:
 ```sh
@@ -42,7 +46,7 @@ cargo run --release
 - Right click a crafting table, or open inventory within four blocks, for table recipes
 - Right click: place selected block
 - 1–8 or mouse wheel: select material
-- Escape: toggle pause menu (resume, save now, save and return, FOV, mouse sensitivity and render distance)
+- Escape: toggle pause menu (resume, save now, save and return, FOV, mouse sensitivity and graphics settings)
 - R: respawn (creative only)
 - T: advance the in-game clock by three hours (creative only)
 
@@ -67,7 +71,7 @@ cargo run --release
 
 ## Worlds and saves
 
-Create named worlds using numeric or text seeds, or leave the seed blank for a random seed. Load or delete worlds from the menu; deletion requires confirmation. Saves live under `worlds/` relative to the working directory. A versioned JSON file stores the seed, modified blocks, position, view direction, selected material, and time. The game autosaves every 15 seconds during play and saves on pause or explicit save-and-return. Close via the menu to avoid losing progress since the last autosave. Settings apply for the current app session. Saving uses a synced temporary file and rename; unsupported or damaged files cannot be loaded.
+Create named worlds using numeric or text seeds, or leave the seed blank for a random seed. Load or delete worlds from the menu; deletion requires confirmation. Saves live under `worlds/` relative to the working directory. A versioned JSON file stores the seed, modified blocks, position, view direction, selected material, and time. The game autosaves every 15 seconds during play and saves on pause or explicit save-and-return. Close via the menu to avoid losing progress since the last autosave. Graphics settings persist across app sessions; FOV and mouse sensitivity apply for the current session. Saving uses a synced temporary file and rename; unsupported or damaged files cannot be loaded.
 
 ## Survival prototype
 
