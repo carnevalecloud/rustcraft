@@ -93,7 +93,7 @@ uniform mat4 Model;
 uniform mat4 Projection;
 varying mediump vec2 uv;
 varying lowp vec4 color;
-varying mediump vec3 world_pos;
+varying highp vec3 world_pos;
 void main() {
     vec4 p=Model*vec4(position,1.0);
     gl_Position=Projection*p;
@@ -106,9 +106,9 @@ const FRAGMENT:&str=r#"#version 100
 precision mediump float;
 varying mediump vec2 uv;
 varying lowp vec4 color;
-varying mediump vec3 world_pos;
+varying highp vec3 world_pos;
 uniform sampler2D Texture;
-uniform vec3 Eye;
+uniform highp vec3 Eye;
 uniform vec3 FogColor;
 uniform vec3 LightColor;
 uniform vec2 FogRange;
@@ -116,7 +116,7 @@ uniform float WaterPass;
 uniform float Clock;
 void main() {
     vec3 c=texture2D(Texture,uv).rgb*color.rgb*LightColor;
-    float d=length((world_pos-Eye)/128.0)*128.0;
+    highp float d=length((world_pos-Eye)/128.0)*128.0;
     float fog=smoothstep(FogRange.x,FogRange.y,d);
     float ripple=sin(world_pos.x*1.7+world_pos.z*0.9+Clock*1.8)*0.018;
     c+=vec3(ripple)*WaterPass;

@@ -36,43 +36,65 @@ fn ao(w:&World,p:IVec3,n:IVec3,v:[f32;3])->u8 {
 }
 
 // Distant terrain is a coarse heightfield, not a full voxel simulation.
-// Four-block samples keep the horizon inexpensive even at 32 chunks.
+// Four-block near samples and eight-block far samples keep the horizon inexpensive.
 const LOD_STEP:i32=4;
 const LOD_BUDGET:usize=32;
-const REGION:i32=4;
-const NEAR_REGIONS:i32=2;
+const REGION:i32=8;
+const FAR_STEP:i32=8;
+const NEAR_REGIONS:i32=1;
 const REGION_BUDGET:usize=4;
-fn lod_height(x:i32,z:i32,seed:u32)->(f32,Block){
-    let sx=x+LOD_STEP/2;let sz=z+LOD_STEP/2;
+fn sample_height(x:i32,z:i32,step:i32,seed:u32)->(f32,Block){
+    let sx=x+step/2;let sz=z+step/2;
     let h=terrain_height(sx,sz,seed);
     if h<SEA_LEVEL{(SEA_LEVEL as f32+WATER_SURFACE,Block::Water)}
     else{((h+1) as f32,surface(sx,sz,h,seed))}
 }
+// Preserve a fine border around each large region, so the near and far meshes
+// share identical heights at their boundary. Coarse cell sides are split into
+// four-block segments so adjacent fine cells cannot leave vertical cracks.
+fn cell_step(x:i32,z:i32,far:bool)->i32{
+    let width=REGION*CHUNK;
+    let lx=x.rem_euclid(width);let lz=z.rem_euclid(width);
+    if far&&lx>=FAR_STEP&&lz>=FAR_STEP&&lx<width-FAR_STEP&&lz<width-FAR_STEP{FAR_STEP}else{LOD_STEP}
+}
+fn cell_height(x:i32,z:i32,far:bool,seed:u32)->(f32,Block){
+    let step=cell_step(x,z,far);
+    sample_height(x.div_euclid(step)*step,z.div_euclid(step)*step,step,seed)
+}
 fn lod_meshes(key:ChunkKey,span:i32,seed:u32,atlas:&Atlas)->Vec<Mesh>{
     let mut result=Vec::new();let mut mesh=empty_mesh(&atlas.texture);
     let (x0,z0)=(key.0*CHUNK,key.1*CHUNK);
+    let far=span>1;
     for z in (z0..z0+span*CHUNK).step_by(LOD_STEP as usize){
         for x in (x0..x0+span*CHUNK).step_by(LOD_STEP as usize){
-            let (top,block)=lod_height(x,z,seed);
+            let step=cell_step(x,z,far);
+            if x.rem_euclid(step)!=0||z.rem_euclid(step)!=0{continue;}
+            let (top,block)=sample_height(x,z,step,seed);
             for (f,(n,corners,shade)) in FACES.iter().enumerate(){
-                if f==3{continue;}
-                let bottom=if f==2{top}else{
-                    let (neighbor,_)=lod_height(x+n[0]*LOD_STEP,z+n[2]*LOD_STEP,seed);
-                    if neighbor>=top{continue;}
-                    neighbor
-                };
-                // Never emit a water cliff over a solid shoreline.
-                if block==Block::Water&&f!=2{continue;}
-                if mesh.indices.len()>=MAX_FACES*6{result.push(std::mem::replace(&mut mesh,empty_mesh(&atlas.texture)));}
-                let base=mesh.vertices.len() as u16;
-                let material=if f!=2&&block!=Block::Water&&block!=Block::Sand{Block::Stone}else{block};
-                let s=*shade*0.96;
-                for (i,v) in corners.iter().enumerate(){
-                    let uv=Atlas::uv(material,f,i);
-                    let y=if f==2{top}else{bottom+(top-bottom)*v[1]};
-                    mesh.vertices.push(Vertex::new(x as f32+v[0]*LOD_STEP as f32,y,z as f32+v[2]*LOD_STEP as f32,uv.x,uv.y,Color::new(s,s,s,1.)));
+                if f==3||(block==Block::Water&&f!=2){continue;}
+                let segments=if f==2{1}else{step/LOD_STEP};
+                for i in 0..segments{
+                    let (xx,zz,width,depth)=if f==2{(x,z,step,step)}
+                        else if n[0]!=0{(x,z+i*LOD_STEP,step,LOD_STEP)}
+                        else{(x+i*LOD_STEP,z,LOD_STEP,step)};
+                    let bottom=if f==2{top}else{
+                        let nx=if n[0]>0{x+step}else if n[0]<0{x-1}else{xx};
+                        let nz=if n[2]>0{z+step}else if n[2]<0{z-1}else{zz};
+                        let (h,_)=cell_height(nx,nz,far,seed);
+                        if h>=top{continue;}
+                        h
+                    };
+                    if mesh.indices.len()>=MAX_FACES*6{result.push(std::mem::replace(&mut mesh,empty_mesh(&atlas.texture)));}
+                    let base=mesh.vertices.len() as u16;
+                    let material=if f!=2&&block!=Block::Sand{Block::Stone}else{block};
+                    let s=*shade*0.96;
+                    for (j,v) in corners.iter().enumerate(){
+                        let uv=Atlas::uv(material,f,j);
+                        let y=if f==2{top}else{bottom+(top-bottom)*v[1]};
+                        mesh.vertices.push(Vertex::new(xx as f32+v[0]*width as f32,y,zz as f32+v[2]*depth as f32,uv.x,uv.y,Color::new(s,s,s,1.)));
+                    }
+                    mesh.indices.extend_from_slice(&[base,base+1,base+2,base,base+2,base+3]);
                 }
-                mesh.indices.extend_from_slice(&[base,base+1,base+2,base,base+2,base+3]);
             }
         }
     }
@@ -100,7 +122,7 @@ fn region_visible(r:ChunkKey,eye:Vec3,dir:Vec3,range:f32)->bool{
     let k=region_origin(r);
     let center=vec3((k.0*CHUNK+REGION*CHUNK/2) as f32,HEIGHT as f32/2.,(k.1*CHUNK+REGION*CHUNK/2) as f32);
     let delta=center-eye;
-    vec2(delta.x,delta.z).length()<=range+64.&&delta.dot(dir)>=-70.
+    vec2(delta.x,delta.z).length()<=range+128.&&delta.dot(dir)>=-104.
 }
 pub struct Horizon{
     chunks:HashMap<ChunkKey,Vec<Mesh>>,
@@ -263,5 +285,13 @@ mod lod_tests{
     #[test] fn radius_is_radial(){assert!(in_view_radius((20,0),(0,0),20));assert!(!in_view_radius((20,20),(0,0),20));assert!(in_view_radius((-20,0),(0,0),20));assert!(!in_view_radius((625000,625000),(0,0),20));}
     #[test] fn water_faces_respect_land_and_chunk_boundaries(){assert!(!water_face_visible(2,Block::Sand,true));assert!(!water_face_visible(0,Block::Water,true));assert!(!water_face_visible(0,Block::Air,false));assert!(!water_face_visible(3,Block::Air,true));assert!(water_face_visible(2,Block::Air,true));assert!(water_face_visible(0,Block::Air,true));}
     #[test] fn full_chunks_fit_near_region(){for x in -8..8{for z in -8..8{for dx in -5..=5{for dz in -5..=5{assert!(near_region(region_key((x+dx,z+dz)),(x,z)));}}}}}
-    #[test] fn sample_is_deterministic(){assert_eq!(lod_height(-4,0,42),lod_height(-4,0,42));assert!(lod_height(0,0,42).0>SEA_LEVEL as f32);}
+    #[test] fn region_edges_match_near_samples(){
+        let width=REGION*CHUNK;
+        for z in (-width..width).step_by(4){for x in [-width,-4,0,width-4,width]{
+            assert_eq!(cell_height(x,z,true,42),cell_height(x,z,false,42));
+        }}
+        assert_eq!(cell_step(16,16,true),8);
+        assert_eq!(cell_step(16,16,false),4);
+    }
+    #[test] fn sample_is_deterministic(){assert_eq!(sample_height(-4,0,4,42),sample_height(-4,0,4,42));assert!(sample_height(0,0,4,42).0>SEA_LEVEL as f32);}
 }

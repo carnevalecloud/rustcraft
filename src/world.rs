@@ -7,9 +7,9 @@ pub const SEA_LEVEL:i32=28;
 pub const WATER_SURFACE:f32=0.92;
 pub const CHUNK: i32 = 16;
 pub const RADIUS: i32 = 4;
-pub const DEFAULT_VIEW:i32=40;
+pub const DEFAULT_VIEW:i32=80;
 pub const MIN_VIEW:i32=8;
-pub const MAX_VIEW:i32=64;
+pub const MAX_VIEW:i32=128;
 pub type ChunkKey = (i32,i32);
 pub fn chunk_key(x:i32,z:i32)->ChunkKey { (x.div_euclid(CHUNK),z.div_euclid(CHUNK)) }
 pub fn neighbors((x,z):ChunkKey)->[ChunkKey;4] { [(x-1,z),(x+1,z),(x,z-1),(x,z+1)] }
