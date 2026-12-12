@@ -11,7 +11,7 @@ use inventory::{Session,Item};
 use std::path::PathBuf;
 use visual::{Atlas,Atmosphere};
 use world::{World,Block,HOTBAR,raycast,chunk_key};
-use mesh::ChunkMeshes;
+use mesh::{ChunkMeshes,Horizon};
 use player::Player;
 
 fn config()->Conf {
@@ -25,7 +25,7 @@ fn key(k:KeyCode)->f32 { if is_key_down(k){1.}else{0.} }
 async fn main() {
     capture(false);
     let mut menu=menu::Menu::new();
-    let mut fov=72.0f32;let mut sensitivity=1.0f32;
+    let mut fov=72.0f32;let mut sensitivity=1.0f32;let mut view=world::DEFAULT_VIEW;
     loop{
         set_default_camera();
         match menu.draw(){
@@ -37,7 +37,7 @@ async fn main() {
                         let session=Session::new(mode);
                         let data=save::Save::capture(&name,&w,&p,0.27,0,&session);
                         match save::write(&path,&data){
-                            Ok(())=>{next_frame().await;play(path,name,w,p,0.27,0,session,&mut fov,&mut sensitivity).await;menu.refresh();}
+                            Ok(())=>{next_frame().await;play(path,name,w,p,0.27,0,session,&mut fov,&mut sensitivity,&mut view).await;menu.refresh();}
                             Err(e)=>menu.message=e.to_string(),
                         }
                     }
@@ -46,7 +46,7 @@ async fn main() {
             }
             Some(menu::Action::Load(path))=>{
                 match save::read(&path){
-                    Ok(s)=>{let (w,p)=s.restore();next_frame().await;play(path,s.name,w,p,s.time.rem_euclid(1.),s.selected,s.session,&mut fov,&mut sensitivity).await;menu.refresh();}
+                    Ok(s)=>{let (w,p)=s.restore();next_frame().await;play(path,s.name,w,p,s.time.rem_euclid(1.),s.selected,s.session,&mut fov,&mut sensitivity,&mut view).await;menu.refresh();}
                     Err(e)=>menu.message=e.to_string(),
                 }
             }
@@ -55,8 +55,9 @@ async fn main() {
         next_frame().await;
     }
 }
-async fn play(path:PathBuf,name:String,mut world:World,mut player:Player,time:f32,mut selected:usize,mut session:Session,fov:&mut f32,sensitivity:&mut f32){
+async fn play(path:PathBuf,name:String,mut world:World,mut player:Player,time:f32,mut selected:usize,mut session:Session,fov:&mut f32,sensitivity:&mut f32,view:&mut i32){
     let mut meshes=ChunkMeshes::new(&world);
+    let mut horizon=Horizon::new();
     let mut atmosphere=Atmosphere::new();
     atmosphere.time=time;
     let mut active=session.creative()||!session.vitals.dead();
@@ -149,24 +150,29 @@ async fn play(path:PathBuf,name:String,mut world:World,mut player:Player,time:f3
         let center=chunk_key(player.feet.x.floor() as i32,player.feet.z.floor() as i32);
         let changes=world.stream(center);
         meshes.sync(&world,changes);
+        horizon.update(&world,&meshes.atlas,center,*view);
+        let range=(*view*world::CHUNK) as f32;
+        let direction=player.direction();
         let eye=player.eye();
         let underwater=world.submerged(eye);
         clear_background(atmosphere.backdrop(underwater));
-        set_camera(&Camera3D{position:eye,target:eye+player.direction(),up:Vec3::Y,fovy:fov.to_radians(),z_far:180.,..Default::default()});
-        if !underwater{atmosphere.celestial(eye);}
-        atmosphere.begin(eye,underwater,false);
-        meshes.draw();
+        set_camera(&Camera3D{position:eye,target:eye+player.direction(),up:Vec3::Y,fovy:fov.to_radians(),z_far:range*2.2+80.,..Default::default()});
+        if !underwater{atmosphere.celestial(eye,range);}
+        atmosphere.begin(eye,underwater,false,range);
+        let draw_range=if underwater{32.}else{range};
+        if !underwater{horizon.draw(&meshes,eye,direction,range);}
+        meshes.draw(eye,direction,draw_range);
         atmosphere.end();
         if !session.creative(){mobs.draw();}
         if let Some(hit)=raycast(&world,eye,player.direction(),6.) {
             draw_cube_wires(hit.block.as_vec3()+Vec3::splat(0.5),Vec3::splat(1.006),BLACK);
         }
-        atmosphere.begin(eye,underwater,true);
-        meshes.draw_water(eye);
+        atmosphere.begin(eye,underwater,true,range);
+        meshes.draw_water(eye,direction,draw_range);
         atmosphere.end();
         set_default_camera();
         if underwater{draw_rectangle(0.,0.,screen_width(),screen_height(),Color::new(0.02,0.22,0.34,0.11));}
-        hud(&player,selected,world.count(),&meshes.atlas,&atmosphere,underwater,&session,mining.map(|(_,_,v)|v));
+        hud(&player,selected,world.count(),horizon.count(),*view,&meshes.atlas,&atmosphere,underwater,&session,mining.map(|(_,_,v)|v));
         if active && message.starts_with("Save failed"){draw_text("Save failed! Pause to retry.",12.,screen_height()-95.,20.,ORANGE);}
         if !session.creative()&&session.vitals.dead(){
             draw_rectangle(0.,0.,screen_width(),screen_height(),Color::new(0.20,0.02,0.02,0.78));
@@ -190,7 +196,7 @@ async fn play(path:PathBuf,name:String,mut world:World,mut player:Player,time:f3
             let furnace=inventory::nearby_furnace(&world,player.eye());
             inventory::panel(&mut session.inventory,&meshes.atlas,table,furnace,&mut swap,&mut recipe_page);
         }else if !active{
-            let action=menu::pause(&name,&message,fov,sensitivity);
+            let action=menu::pause(&name,&message,fov,sensitivity,view);
             match action{
                 menu::PauseAction::Resume=>{active=true;capture(true);skip_input=true;}
                 menu::PauseAction::Save|menu::PauseAction::Exit=>{
@@ -209,16 +215,17 @@ async fn play(path:PathBuf,name:String,mut world:World,mut player:Player,time:f3
     }
 }
 
-fn hud(p:&Player,selected:usize,chunks:usize,atlas:&Atlas,atmosphere:&Atmosphere,underwater:bool,session:&Session,progress:Option<f32>) {
+fn hud(p:&Player,selected:usize,chunks:usize,lod:usize,view:i32,atlas:&Atlas,atmosphere:&Atmosphere,underwater:bool,session:&Session,progress:Option<f32>) {
     let w=screen_width(); let h=screen_height();
     let cx=w/2.; let cy=h/2.;
     draw_line(cx-7.,cy,cx+7.,cy,3.,BLACK); draw_line(cx,cy-7.,cx,cy+7.,3.,BLACK);
     draw_line(cx-6.,cy,cx+6.,cy,1.,WHITE); draw_line(cx,cy-6.,cx,cy+6.,1.,WHITE);
-    draw_rectangle(12.,12.,330.,77.,Color::new(0.,0.,0.,0.57));
+    draw_rectangle(12.,12.,365.,98.,Color::new(0.,0.,0.,0.57));
     draw_text(&format!("RUSTCRAFT  /  {}",session.mode.label()),22.,34.,21.,WHITE);
     draw_text(&format!("XYZ {:.1} {:.1} {:.1} | {} FPS",p.feet.x,p.feet.y,p.feet.z,get_fps()),22.,55.,17.,WHITE);
-    draw_text(&format!("Chunks: {}  |  {}",chunks,atmosphere.label()),22.,76.,17.,WHITE);
-    if underwater {draw_text("UNDERWATER | SPACE ascend / CTRL dive",18.,109.,19.,WHITE);}
+    draw_text(&format!("Chunks: {} + {} LOD | {}",chunks,lod,atmosphere.label()),22.,76.,17.,WHITE);
+    draw_text(&format!("View: {} blocks",view*world::CHUNK),22.,96.,17.,WHITE);
+    if underwater {draw_text("UNDERWATER | SPACE ascend / CTRL dive",18.,123.,19.,WHITE);}
     if !session.creative(){survival::hud(&session.vitals,18.,132.,underwater);}
     let slot=(w/10.).min(58.);
     let start=cx-slot*HOTBAR.len() as f32/2.;

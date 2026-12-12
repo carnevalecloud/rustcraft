@@ -1,6 +1,6 @@
 use macroquad::{models::{Mesh,Vertex},prelude::*};
-use crate::world::{Block,World,CHUNK,HEIGHT,hash,ChunkKey,StreamChanges};
-use std::collections::{HashMap,HashSet};
+use crate::world::{Block,World,CHUNK,HEIGHT,SEA_LEVEL,hash,ChunkKey,StreamChanges,terrain_height,surface};
+use std::collections::{HashMap,HashSet,VecDeque};
 use crate::visual::Atlas;
 
 // Counterclockwise when viewed from outside each cube.
@@ -29,6 +29,90 @@ fn ao(w:&World,p:IVec3,n:IVec3,v:[f32;3])->u8 {
     let b=w.get(q+tangent[1]).is_solid();
     let c=w.get(q+tangent[0]+tangent[1]).is_solid();
     if a&&b {3}else{a as u8+b as u8+c as u8}
+}
+
+// Distant terrain is a coarse heightfield, not a full voxel simulation.
+// Four-block samples keep the horizon inexpensive even at 32 chunks.
+const LOD_STEP:i32=4;
+const LOD_BUDGET:usize=24;
+fn lod_height(x:i32,z:i32,seed:u32)->(f32,Block){
+    let sx=x+LOD_STEP/2;let sz=z+LOD_STEP/2;
+    let h=terrain_height(sx,sz,seed);
+    if h<SEA_LEVEL{((SEA_LEVEL+1) as f32,Block::Water)}
+    else{((h+1) as f32,surface(sx,sz,h,seed))}
+}
+fn lod_mesh(key:ChunkKey,seed:u32,atlas:&Atlas)->Mesh{
+    let mut mesh=empty_mesh(&atlas.texture);
+    let (x0,z0)=(key.0*CHUNK,key.1*CHUNK);
+    for z in (z0..z0+CHUNK).step_by(LOD_STEP as usize){
+        for x in (x0..x0+CHUNK).step_by(LOD_STEP as usize){
+            let (top,block)=lod_height(x,z,seed);
+            for (f,(n,corners,shade)) in FACES.iter().enumerate(){
+                if f==3{continue;}
+                let bottom=if f==2{top}else{
+                    let (neighbor,_)=lod_height(x+n[0]*LOD_STEP,z+n[2]*LOD_STEP,seed);
+                    if neighbor>=top{continue;}
+                    neighbor
+                };
+                let base=mesh.vertices.len() as u16;
+                let material=if f!=2&&block!=Block::Water&&block!=Block::Sand{Block::Stone}else{block};
+                let s=*shade*0.96;
+                for (i,v) in corners.iter().enumerate(){
+                    let uv=Atlas::uv(material,f,i);
+                    let y=if f==2{top}else{bottom+(top-bottom)*v[1]};
+                    mesh.vertices.push(Vertex::new(x as f32+v[0]*LOD_STEP as f32,y,z as f32+v[2]*LOD_STEP as f32,uv.x,uv.y,Color::new(s,s,s,1.)));
+                }
+                mesh.indices.extend_from_slice(&[base,base+1,base+2,base,base+2,base+3]);
+            }
+        }
+    }
+    mesh
+}
+fn in_view_radius(key:ChunkKey,center:ChunkKey,radius:i32)->bool{
+    let dx=key.0-center.0;let dz=key.1-center.1;
+    dx*dx+dz*dz<=(radius+2)*(radius+2)
+}
+fn potentially_visible(key:ChunkKey,eye:Vec3,dir:Vec3,range:f32)->bool{
+    // Conservative bounding sphere around the entire height of a chunk.
+    let center=vec3((key.0*CHUNK+CHUNK/2) as f32,HEIGHT as f32/2.,(key.1*CHUNK+CHUNK/2) as f32);
+    let delta=center-eye;
+    let horizontal=vec2(delta.x,delta.z).length();
+    horizontal<=range+32. && delta.dot(dir)>=-52.
+}
+pub struct Horizon{
+    chunks:HashMap<ChunkKey,Mesh>,
+    queue:VecDeque<ChunkKey>,
+    target:Option<(ChunkKey,i32)>,
+}
+impl Horizon{
+    pub fn new()->Self{Self{chunks:HashMap::new(),queue:VecDeque::new(),target:None}}
+    pub fn update(&mut self,w:&World,atlas:&Atlas,center:ChunkKey,radius:i32){
+        if self.target!=Some((center,radius)){
+            self.target=Some((center,radius));
+            self.chunks.retain(|&k,_|in_view_radius(k,center,radius+1));
+            let mut missing=Vec::new();
+            for z in center.1-radius-2..=center.1+radius+2{
+                for x in center.0-radius-2..=center.0+radius+2{
+                    let k=(x,z);
+                    if in_view_radius(k,center,radius)&&!self.chunks.contains_key(&k){
+                        missing.push(k);
+                    }
+                }
+            }
+            missing.sort_unstable_by_key(|&(x,z)|{let dx=x-center.0;let dz=z-center.1;(dx*dx+dz*dz,x,z)});
+            self.queue=missing.into();
+        }
+        for _ in 0..LOD_BUDGET{
+            let Some(k)=self.queue.pop_front() else{break;};
+            self.chunks.insert(k,lod_mesh(k,w.seed(),atlas));
+        }
+    }
+    pub fn count(&self)->usize{self.chunks.len()}
+    pub fn draw(&self,full:&ChunkMeshes,eye:Vec3,dir:Vec3,range:f32){
+        for (&k,m) in &self.chunks{
+            if !full.chunks.contains_key(&k)&&potentially_visible(k,eye,dir,range){draw_mesh(m);}
+        }
+    }
 }
 
 pub struct ChunkMeshes { chunks: HashMap<ChunkKey,Vec<Mesh>>, water:HashMap<ChunkKey,Vec<Mesh>>, pub atlas:Atlas }
@@ -112,13 +196,20 @@ impl ChunkMeshes {
         }
         for (x,z) in dirty {if w.loaded((x,z)){self.rebuild(w,x,z);}}
     }
-    pub fn draw_water(&self,eye:Vec3) {
-        let mut chunks:Vec<_>=self.water.iter().collect();
+    pub fn draw_water(&self,eye:Vec3,dir:Vec3,range:f32) {
+        let mut chunks:Vec<_>=self.water.iter().filter(|(k,_)|potentially_visible(**k,eye,dir,range)).collect();
         let dist=|k:ChunkKey|{let x=(k.0*CHUNK+CHUNK/2) as f32-eye.x;let z=(k.1*CHUNK+CHUNK/2) as f32-eye.z;x*x+z*z};
         chunks.sort_unstable_by(|a,b|dist(*b.0).total_cmp(&dist(*a.0)));
         for (_,meshes) in chunks{for mesh in meshes{draw_mesh(mesh);}}
     }
-    pub fn draw(&self) {
-        for chunk in self.chunks.values() { for mesh in chunk { draw_mesh(mesh); } }
+    pub fn draw(&self,eye:Vec3,dir:Vec3,range:f32) {
+        for (&k,chunk) in &self.chunks {if potentially_visible(k,eye,dir,range){for mesh in chunk {draw_mesh(mesh);}}}
     }
+}
+
+#[cfg(test)]
+mod lod_tests{
+    use super::*;
+    #[test] fn radius_is_radial(){assert!(in_view_radius((20,0),(0,0),20));assert!(!in_view_radius((20,20),(0,0),20));assert!(in_view_radius((-20,0),(0,0),20));}
+    #[test] fn sample_is_deterministic(){assert_eq!(lod_height(-4,0,42),lod_height(-4,0,42));assert!(lod_height(0,0,42).0>SEA_LEVEL as f32);}
 }

@@ -5,7 +5,10 @@ use std::collections::HashMap;
 pub const HEIGHT: i32 = 96;
 pub const SEA_LEVEL:i32=28;
 pub const CHUNK: i32 = 16;
-pub const RADIUS: i32 = 3;
+pub const RADIUS: i32 = 4;
+pub const DEFAULT_VIEW:i32=20;
+pub const MIN_VIEW:i32=8;
+pub const MAX_VIEW:i32=32;
 pub type ChunkKey = (i32,i32);
 pub fn chunk_key(x:i32,z:i32)->ChunkKey { (x.div_euclid(CHUNK),z.div_euclid(CHUNK)) }
 pub fn neighbors((x,z):ChunkKey)->[ChunkKey;4] { [(x-1,z),(x+1,z),(x,z-1),(x,z+1)] }
@@ -112,7 +115,7 @@ pub fn terrain_height(x:i32,z:i32,seed:u32)->i32 {
     let h=carved+(carved.max((SEA_LEVEL+5) as f32)-carved)*spawn_weight;
     h.clamp(5.,(HEIGHT-9) as f32) as i32
 }
-fn surface(x:i32,z:i32,h:i32,seed:u32)->Block {
+pub fn surface(x:i32,z:i32,h:i32,seed:u32)->Block {
     let (_,moisture)=climate(x,z,seed);
     if h<=SEA_LEVEL+2 { Block::Sand }
     else if h>=57 { Block::Snow }

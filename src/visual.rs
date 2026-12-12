@@ -116,7 +116,7 @@ uniform float WaterPass;
 uniform float Clock;
 void main() {
     vec3 c=texture2D(Texture,uv).rgb*color.rgb*LightColor;
-    float d=length(world_pos-Eye);
+    float d=length((world_pos-Eye)/128.0)*128.0;
     float fog=smoothstep(FogRange.x,FogRange.y,d);
     float ripple=sin(world_pos.x*1.7+world_pos.z*0.9+Clock*1.8)*0.045;
     c+=vec3(ripple)*WaterPass;
@@ -153,7 +153,7 @@ impl Atmosphere {
     pub fn backdrop(&self,underwater:bool)->Color {
         if underwater {let d=self.daylight();Color::new(0.025+0.055*d,0.11+0.18*d,0.18+0.24*d,1.)}else{self.sky()}
     }
-    pub fn begin(&self,eye:Vec3,underwater:bool,water_pass:bool) {
+    pub fn begin(&self,eye:Vec3,underwater:bool,water_pass:bool,range:f32) {
         let material=if water_pass{&self.water}else{&self.material};
         if let Some(m)=material {
             let sky=self.backdrop(underwater);let day=self.daylight();
@@ -161,26 +161,27 @@ impl Atmosphere {
             m.set_uniform("FogColor",vec3(sky.r,sky.g,sky.b));
             let light=vec3(0.25+day*0.75,0.31+day*0.69,0.49+day*0.51);
             m.set_uniform("LightColor",if underwater {light*vec3(0.48,0.76,0.92)}else{light});
-            m.set_uniform("FogRange",if underwater{vec2(2.,17.)}else{vec2(25.,53.)});
+            m.set_uniform("FogRange",if underwater{vec2(2.,17.)}else{vec2(range*0.78,range)});
             m.set_uniform("WaterPass",if water_pass{1.0f32}else{0.0f32});
             m.set_uniform("Clock",get_time() as f32%10000.);
             gl_use_material(m);
         }
     }
     pub fn end(&self){gl_use_default_material();}
-    pub fn celestial(&self,eye:Vec3) {
+    pub fn celestial(&self,eye:Vec3,range:f32) {
         let a=self.angle();
+        let distance=range*1.5;let scale=distance/110.;
         let dir=vec3(a.sin(),a.cos(),-0.30).normalize();
-        if dir.y>0. {draw_cube(eye+dir*110.,Vec3::splat(7.),None,Color::new(1.,0.92,0.65,1.));}
-        else {draw_cube(eye-dir*110.,Vec3::splat(5.),None,Color::new(0.76,0.84,0.97,1.));}
+        if dir.y>0. {draw_cube(eye+dir*distance,Vec3::splat(7.*scale),None,Color::new(1.,0.92,0.65,1.));}
+        else {draw_cube(eye-dir*distance,Vec3::splat(5.*scale),None,Color::new(0.76,0.84,0.97,1.));}
         if self.daylight()<0.4 {
             for i in 0..140 {
                 let az=hash(i,17,19) as f32/u32::MAX as f32*std::f32::consts::TAU;
                 let y=0.05+0.95*hash(i,21,20) as f32/u32::MAX as f32;
                 let r=(1.-y*y).sqrt();
-                let p=eye+vec3(az.cos()*r,y,az.sin()*r)*135.;
+                let p=eye+vec3(az.cos()*r,y,az.sin()*r)*distance*1.15;
                 let v=0.65+0.3*(hash(i,9,23)%10) as f32/10.;
-                draw_cube(p,Vec3::splat(0.30),None,Color::new(v,v,v,1.));
+                draw_cube(p,Vec3::splat(0.30*scale),None,Color::new(v,v,v,1.));
             }
         }
     }
