@@ -176,54 +176,71 @@ fn lod_weights(x:i32,z:i32,seed:u32)->[f32;5]{
     out
 }
 fn smooth_lod_height(x:i32,z:i32,seed:u32)->f32{
-    (terrain_elevation(x,z,seed)+0.5).max(SEA_LEVEL as f32+WATER_SURFACE)
+    terrain_elevation(x,z,seed)+0.5
 }
 fn smooth_lod_normal(x:i32,z:i32,seed:u32)->Vec3{
     vec3(smooth_lod_height(x-1,z,seed)-smooth_lod_height(x+1,z,seed),2.,smooth_lod_height(x,z-1,seed)-smooth_lod_height(x,z+1,seed)).normalize()
 }
-fn smooth_lod_cell(result:&mut Vec<Mesh>,mesh:&mut Mesh,atlas:&Atlas,x:i32,z:i32,step:i32,seed:u32){
-    // Split every outer edge at the fine grid interval; fine and coarse
-    // regions therefore have identical boundary positions, even at corners.
+type LodSample=(Vec3,Vec3,[f32;5]);
+fn lod_sample(cache:&mut HashMap<(i32,i32),LodSample>,x:i32,z:i32,seed:u32)->LodSample{
+    *cache.entry((x,z)).or_insert_with(||(
+        vec3(x as f32+0.5,smooth_lod_height(x,z,seed),z as f32+0.5),
+        smooth_lod_normal(x,z,seed),lod_weights(x,z,seed)))
+}
+// Clip the horizontal water polygon to the submerged portion of a terrain
+// triangle. Ground is not pulled upward to sea level, avoiding slanted water.
+fn water_polygon(triangle:[Vec3;3],level:f32)->Vec<Vec3>{
+    if triangle.iter().all(|p|p.y>=level-0.0001){return Vec::new();}
+    let mut poly=Vec::with_capacity(4);
+    for i in 0..3{
+        let a=triangle[i];let b=triangle[(i+1)%3];
+        let wet=a.y<=level;let next=b.y<=level;
+        if wet{poly.push(vec3(a.x,level,a.z));}
+        if wet!=next{
+            let t=((level-a.y)/(b.y-a.y)).clamp(0.,1.);
+            let p=a.lerp(b,t);poly.push(vec3(p.x,level,p.z));
+        }
+    }
+    poly
+}
+fn smooth_lod_cell(result:&mut Vec<Mesh>,mesh:&mut Mesh,atlas:&Atlas,x:i32,z:i32,step:i32,seed:u32,cache:&mut HashMap<(i32,i32),LodSample>){
     let mut border=Vec::with_capacity((step/LOD_STEP*4) as usize);
     for i in (0..step).step_by(LOD_STEP as usize){border.push((x+i,z));}
     for i in (0..step).step_by(LOD_STEP as usize){border.push((x+step,z+i));}
     for i in (0..step).step_by(LOD_STEP as usize){border.push((x+step-i,z+step));}
     for i in (0..step).step_by(LOD_STEP as usize){border.push((x,z+step-i));}
     let center=(x+step/2,z+step/2);
-    let mut points=Vec::with_capacity(border.len()+1);
-    for &(px,pz) in border.iter().chain(std::iter::once(&center)){
-        points.push((vec3(px as f32+0.5,smooth_lod_height(px,pz,seed),pz as f32+0.5),smooth_lod_normal(px,pz,seed)));
-    }
-    let c=points[border.len()];
+    let mut points=Vec::with_capacity(border.len());
+    for &(px,pz) in &border{points.push(lod_sample(cache,px,pz,seed));}
+    let c=lod_sample(cache,center.0,center.1,seed);
     let water=SEA_LEVEL as f32+WATER_SURFACE;
-    for i in 0..border.len(){
+    for i in 0..points.len(){
+        let vertices=[c,points[(i+1)%points.len()],points[i]];
         if mesh.indices.len()+3>MAX_FACES*6{result.push(std::mem::replace(mesh,empty_mesh(&atlas.texture)));}
-        let vertices=[c,points[(i+1)%border.len()],points[i]];
-        let material=if vertices.iter().all(|(p,_)|p.y<=water+0.001){Block::Water}
-            else{let h=terrain_height(center.0,center.1,seed);surface(center.0,center.1,h,seed)};
         let base=mesh.vertices.len() as u16;
-        for (j,(p,n)) in vertices.into_iter().enumerate(){
-            if material==Block::Water{
-                let uv=Atlas::uv(material,2,j);
-                let mut vertex=Vertex::new(p.x,p.y,p.z,uv.x,uv.y,WHITE);
-                vertex.normal=vec4(n.x,n.y,n.z,1.);
-                mesh.vertices.push(vertex);
-            }else{
-                mesh.vertices.push(terrain_vertex(p,n,1.,lod_weights(p.x.floor() as i32,p.z.floor() as i32,seed),None));
-            }
-        }
+        for (p,n,weights) in vertices{mesh.vertices.push(terrain_vertex(p,n,1.,weights,None));}
         mesh.indices.extend_from_slice(&[base,base+1,base+2]);
+        let poly=water_polygon([vertices[0].0,vertices[1].0,vertices[2].0],water);
+        for j in 1..poly.len().saturating_sub(1){
+            if mesh.indices.len()+3>MAX_FACES*6{result.push(std::mem::replace(mesh,empty_mesh(&atlas.texture)));}
+            let base=mesh.vertices.len() as u16;
+            for (k,p) in [poly[0],poly[j],poly[j+1]].into_iter().enumerate(){
+                mesh.vertices.push(lit_vertex(p.x,p.y,p.z,Atlas::uv(Block::Water,2,k),WHITE,[0,1,0],1.));
+            }
+            mesh.indices.extend_from_slice(&[base,base+1,base+2]);
+        }
     }
 }
 fn lod_meshes(key:ChunkKey,span:i32,seed:u32,generator:u32,atlas:&Atlas)->Vec<Mesh>{
     let mut result=Vec::new();let mut mesh=empty_mesh(&atlas.texture);
     let (x0,z0)=(key.0*CHUNK,key.1*CHUNK);
     let far=span>1;
+    let mut smooth_cache=HashMap::new();
     for z in (z0..z0+span*CHUNK).step_by(LOD_STEP as usize){
         for x in (x0..x0+span*CHUNK).step_by(LOD_STEP as usize){
             let step=cell_step(x,z,far);
             if x.rem_euclid(step)!=0||z.rem_euclid(step)!=0{continue;}
-            if generator>=9{smooth_lod_cell(&mut result,&mut mesh,atlas,x,z,step,seed);continue;}
+            if generator>=9{smooth_lod_cell(&mut result,&mut mesh,atlas,x,z,step,seed,&mut smooth_cache);continue;}
             let (top,block)=sample_height(x,z,step,seed);
             for (f,(n,corners,shade)) in FACES.iter().enumerate(){
                 if f==3||(block==Block::Water&&f!=2){continue;}
@@ -468,6 +485,13 @@ impl ChunkMeshes {
 #[cfg(test)]
 mod lod_tests{
     use super::*;
+    #[test] fn distant_water_clips_to_level(){
+        let level=28.92;
+        let poly=water_polygon([vec3(0.,28.,0.),vec3(1.,30.,0.),vec3(0.,28.,1.)],level);
+        assert_eq!(poly.len(),4);
+        assert!(poly.iter().all(|p|(p.y-level).abs()<0.0001&&p.x<=0.461));
+        assert!(water_polygon([Vec3::splat(30.);3],level).is_empty());
+    }
     #[test] fn roof_reduces_skylight_and_edits_restore_it(){
         let mut w=World::empty();w.blank_chunk((0,0));
         let p=ivec3(8,5,8);
