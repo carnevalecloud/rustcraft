@@ -28,7 +28,7 @@ impl Save {
             position:[p.feet.x,p.feet.y,p.feet.z],yaw:p.yaw,pitch:p.pitch,time,selected,edits,session:session.clone()}
     }
     fn validate(&self)->io::Result<()> {
-        if !(self.format==1||self.format==FORMAT)||!matches!(self.generator,4|6){return Err(invalid("Unsupported save or terrain generator version"));}
+        if !(self.format==1||self.format==FORMAT)||!matches!(self.generator,4|6|8){return Err(invalid("Unsupported save or terrain generator version"));}
         if self.name.trim().is_empty()||self.name.chars().count()>48||self.name.chars().any(char::is_control){return Err(invalid("Invalid world name"));}
         if !self.position.iter().all(|v|v.is_finite())||self.position[0].abs()>10_000_000.||self.position[2].abs()>10_000_000.||self.position[1]<0.||self.position[1]>(HEIGHT+16) as f32{return Err(invalid("Invalid player position"));}
         if !self.yaw.is_finite()||!self.pitch.is_finite()||!self.time.is_finite()||self.selected>=HOTBAR.len(){return Err(invalid("Invalid player state"));}

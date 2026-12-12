@@ -1,5 +1,5 @@
 use macroquad::{models::{Mesh,Vertex},prelude::*};
-use crate::world::{Block,World,CHUNK,HEIGHT,SEA_LEVEL,WATER_SURFACE,hash,ChunkKey,StreamChanges,terrain_height,surface};
+use crate::world::{Block,World,CHUNK,HEIGHT,SEA_LEVEL,WATER_SURFACE,hash,ChunkKey,StreamChanges,terrain_height,surface,trees_in_rect,Tree,TreeKind};
 use std::collections::{HashMap,HashSet,VecDeque};
 use crate::visual::Atlas;
 
@@ -109,7 +109,54 @@ fn cell_height(x:i32,z:i32,far:bool,seed:u32)->(f32,Block){
     let step=cell_step(x,z,far);
     sample_height(x.div_euclid(step)*step,z.div_euclid(step)*step,step,seed)
 }
-fn lod_meshes(key:ChunkKey,span:i32,seed:u32,atlas:&Atlas)->Vec<Mesh>{
+// Distant forests share the real tree anchors. Emit a handful of shaded
+// boxes instead of hundreds of leaf voxels; clip each box to its owning tile.
+fn tree_box(result:&mut Vec<Mesh>,mesh:&mut Mesh,atlas:&Atlas,lo:Vec3,hi:Vec3,block:Block,tint:[f32;3],bounds:[f32;4]){
+    let lo=vec3(lo.x.max(bounds[0]),lo.y,lo.z.max(bounds[1]));
+    let hi=vec3(hi.x.min(bounds[2]),hi.y,hi.z.min(bounds[3]));
+    if lo.x>=hi.x||lo.y>=hi.y||lo.z>=hi.z{return;}
+    let size=hi-lo;
+    for (face,(n,corners,shade)) in FACES.iter().enumerate(){
+        if face==3{continue;}
+        if mesh.indices.len()>=MAX_FACES*6{result.push(std::mem::replace(mesh,empty_mesh(&atlas.texture)));}
+        let base=mesh.vertices.len() as u16;
+        let s=0.70+0.30* *shade;
+        for (i,v) in corners.iter().enumerate(){
+            let p=lo+vec3(v[0]*size.x,v[1]*size.y,v[2]*size.z);
+            mesh.vertices.push(lit_vertex(p.x,p.y,p.z,Atlas::uv(block,face,i),Color::new((tint[0]*s).min(1.),(tint[1]*s).min(1.),(tint[2]*s).min(1.),1.),*n,1.));
+        }
+        mesh.indices.extend_from_slice(&[base,base+1,base+2,base,base+2,base+3]);
+    }
+}
+fn lod_tree(result:&mut Vec<Mesh>,mesh:&mut Mesh,atlas:&Atlas,t:Tree,far:bool,seed:u32,bounds:[f32;4]){
+    // Far forests are thinned deterministically, while the near proxy shows every trunk.
+    if far&&t.pattern%3!=0{return;}
+    let (ground,block)=cell_height(t.x,t.z,far,seed);
+    if block==Block::Water{return;}
+    let x=t.x as f32+0.5;let z=t.z as f32+0.5;
+    let top=ground+t.height as f32-1.;
+    let r=t.radius as f32;
+    let tint=t.foliage_tint();
+    if !far{tree_box(result,mesh,atlas,vec3(x-0.5,ground,z-0.5),vec3(x+0.5,top+0.5,z+0.5),Block::Log,[1.,1.,1.],bounds);}
+    let mut layer=|bottom:f32,upper:f32,radius:f32|{
+        tree_box(result,mesh,atlas,vec3(x-radius,bottom,z-radius),vec3(x+radius,upper,z+radius),Block::Leaves,tint,bounds);
+    };
+    match t.kind{
+        TreeKind::Pine=>{
+            if far{layer(ground+2.,top+2.,r*0.72);}
+            else{layer(ground+2.,top-2.,r);layer(top-2.,top+1.,r*0.62);layer(top+1.,top+3.,0.6);}
+        }
+        TreeKind::Birch=>{
+            layer(top-3.,top+1.,r);
+            if !far{layer(top+1.,top+2.5,r*0.55);}
+        }
+        TreeKind::Oak|TreeKind::Legacy=>{
+            layer(top-2.,top+1.,r);
+            if !far{layer(top+1.,top+2.5,r*0.62);}
+        }
+    }
+}
+fn lod_meshes(key:ChunkKey,span:i32,seed:u32,generator:u32,atlas:&Atlas)->Vec<Mesh>{
     let mut result=Vec::new();let mut mesh=empty_mesh(&atlas.texture);
     let (x0,z0)=(key.0*CHUNK,key.1*CHUNK);
     let far=span>1;
@@ -145,6 +192,11 @@ fn lod_meshes(key:ChunkKey,span:i32,seed:u32,atlas:&Atlas)->Vec<Mesh>{
                 }
             }
         }
+    }
+    let x1=x0+span*CHUNK;let z1=z0+span*CHUNK;
+    let bounds=[x0 as f32,z0 as f32,x1 as f32,z1 as f32];
+    for t in trees_in_rect(x0-5,z0-5,x1+5,z1+5,seed,generator){
+        lod_tree(&mut result,&mut mesh,atlas,t,far,seed,bounds);
     }
     if !mesh.indices.is_empty(){result.push(mesh);}
     result
@@ -210,11 +262,11 @@ impl Horizon{
         }
         for _ in 0..LOD_BUDGET{
             let Some(k)=self.queue.pop_front() else{break;};
-            self.chunks.insert(k,lod_meshes(k,1,w.seed(),atlas));
+            self.chunks.insert(k,lod_meshes(k,1,w.seed(),w.generator(),atlas));
         }
         for _ in 0..REGION_BUDGET{
             let Some(r)=self.region_queue.pop_front() else{break;};
-            self.regions.insert(r,lod_meshes(region_origin(r),REGION,w.seed(),atlas));
+            self.regions.insert(r,lod_meshes(region_origin(r),REGION,w.seed(),w.generator(),atlas));
         }
     }
     pub fn count(&self)->usize{self.chunks.len()+self.regions.len()*((REGION*REGION) as usize)}
@@ -282,8 +334,9 @@ impl ChunkMeshes {
                         for (i,v) in corners.iter().enumerate() {
                             occ[i]=ao(w,p,ivec3(n[0],n[1],n[2]),*v);
                             let s=(0.70+0.30* *shade)*variance*[1.,0.86,0.66,0.44][occ[i] as usize];
+                            let tint=if block==Block::Leaves{let n=hash(x.div_euclid(5),z.div_euclid(5),w.seed());let t=(n%101) as f32/100.;Color::new((s*(0.85+0.20*t)).min(1.),(s*(0.92+0.12*t)).min(1.),s*(0.79+0.18*t),1.)}else{Color::new(s,s,s,1.)};
                             let uv=Atlas::uv(block,f,i);
-                            mesh.vertices.push(lit_vertex(x as f32+v[0],y as f32+v[1],z as f32+v[2],uv,Color::new(s,s,s,1.),*n,exposure));
+                            mesh.vertices.push(lit_vertex(x as f32+v[0],y as f32+v[1],z as f32+v[2],uv,tint,*n,exposure));
                         }
                         if occ[0]+occ[2]>occ[1]+occ[3] {
                             mesh.indices.extend_from_slice(&[base,base+1,base+3,base+1,base+2,base+3]);

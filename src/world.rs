@@ -136,7 +136,102 @@ fn noise3(x:f32,y:f32,z:f32,seed:u32)->f32 {
     };
     layer(0)*(1.-v)+layer(1)*v
 }
-fn make_chunk(key:ChunkKey,seed:u32)->Chunk {make_versioned_chunk(key,seed,6)}
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub enum TreeKind{Oak,Birch,Pine,Legacy}
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub struct Tree{pub x:i32,pub z:i32,pub ground:i32,pub height:i32,pub radius:i32,pub kind:TreeKind,pub pattern:u32}
+// Shared deterministic anchors for both full voxel generation and distant forest meshes.
+// The bounds are half-open and refer to tree trunks, not canopy extents.
+pub fn trees_in_rect(x0:i32,z0:i32,x1:i32,z1:i32,seed:u32,generator:u32)->Vec<Tree>{
+    let mut result=Vec::new();
+    let grid=if generator>=8{6}else{5};
+    for gz in (z0-3).div_euclid(grid)..=(z1+2).div_euclid(grid){
+        for gx in (x0-3).div_euclid(grid)..=(x1+2).div_euclid(grid){
+            let (ax,az)=(gx*grid,gz*grid);
+            let n=hash(ax,az,seed.wrapping_add(30));
+            let jitter=if generator>=8{5}else{3};
+            let x=ax+((n>>8)%jitter) as i32-(jitter/2) as i32;
+            let z=az+((n>>12)%jitter) as i32-(jitter/2) as i32;
+            if x<x0||x>=x1||z<z0||z>=z1||(x.abs()<5&&z.abs()<5){continue;}
+            let (_,wet)=climate(x,z,seed);
+            if generator<8{
+                if n%(if wet>0.60{2}else{5})!=0{continue;}
+                let h=terrain_height(x,z,seed);
+                if surface(x,z,h,seed)==Block::Grass{
+                    result.push(Tree{x,z,ground:h,height:4+((n>>16)%2) as i32,radius:2,kind:TreeKind::Legacy,pattern:n});
+                }
+                continue;
+            }
+            // Forest density varies in large coherent groves, interspersed with meadows.
+            let forest=noise(x as f32/58.,z as f32/58.,seed.wrapping_add(310));
+            let density=(0.07+wet*0.21+(forest-0.35).max(0.)*1.15).clamp(0.08,0.78);
+            if (n%1000) as f32>=density*1000.{continue;}
+            let h=terrain_height(x,z,seed);
+            let top=surface(x,z,h,seed);
+            if top!=Block::Grass&&!(top==Block::Snow&&h<72){continue;}
+            let slope=[(1,0),(-1,0),(0,1),(0,-1)].into_iter()
+                .map(|(dx,dz)|(terrain_height(x+dx,z+dz,seed)-h).abs()).max().unwrap_or(0);
+            if slope>2{continue;}
+            let kind=if top==Block::Snow||h>49||((n>>20)%7==0){TreeKind::Pine}
+                else if (n>>17)%4==0{TreeKind::Birch}else{TreeKind::Oak};
+            let height=match kind{TreeKind::Oak=>5+((n>>24)%4) as i32,TreeKind::Birch=>7+((n>>24)%4) as i32,TreeKind::Pine=>9+((n>>24)%5) as i32,TreeKind::Legacy=>4};
+            let height=height.min(HEIGHT-h-4);
+            if height<4{continue;}
+            let radius=match kind{TreeKind::Oak=>3+((n>>29)%2) as i32,TreeKind::Birch=>2,TreeKind::Pine=>3,TreeKind::Legacy=>2};
+            result.push(Tree{x,z,ground:h,height,radius,kind,pattern:n});
+        }
+    }
+    result
+}
+impl Tree{
+    pub fn foliage_tint(self)->[f32;3]{
+        match self.kind{TreeKind::Oak=>[0.98,1.04,0.88],TreeKind::Birch=>[1.16,1.12,0.85],TreeKind::Pine=>[0.72,0.89,1.02],TreeKind::Legacy=>[1.,1.,1.]}
+    }
+    fn foliage(self,mut put:impl FnMut(IVec3,Block)){
+        let top=self.ground+self.height;
+        let x=self.x;let z=self.z;let r=self.radius;
+        match self.kind{
+            TreeKind::Oak|TreeKind::Birch=>{
+                let depth=if self.kind==TreeKind::Oak{3}else{4};
+                for dy in -depth..=2{
+                    let rr=if dy==2{1}else if dy==1{r-1}else if dy== -depth{r-1}else{r};
+                    let ox=if dy>=0&&self.pattern&1!=0{1}else{0};
+                    let oz=if dy<0&&self.pattern&2!=0{-1}else{0};
+                    for dz in -rr..=rr{for dx in -rr..=rr{
+                        let d=dx*dx+dz*dz;
+                        if d>rr*rr+1{continue;}
+                        let edge=d>=rr*rr-1;
+                        if edge&&hash(x+dx, z+dz,self.pattern.wrapping_add(dy as u32))%4==0{continue;}
+                        put(ivec3(x+dx+ox,top+dy,z+dz+oz),Block::Leaves);
+                    }}
+                }
+            }
+            TreeKind::Pine=>{
+                // Alternating whorls give conifers a pointed, stepped silhouette.
+                let start=self.ground+3;
+                for y in start..=top+2{
+                    let d=top+2-y;
+                    let maxr=(1+d/3).min(r);
+                    let rr=if d==0{0}else if d%3==1{(maxr-1).max(1)}else{maxr};
+                    for dz in -rr..=rr{for dx in -rr..=rr{
+                        if dx.abs()+dz.abs()>rr+rr/2{continue;}
+                        put(ivec3(x+dx,y,z+dz),Block::Leaves);
+                    }}
+                }
+            }
+            TreeKind::Legacy=>{}
+        }
+        for y in self.ground+1..=top{put(ivec3(x,y,z),Block::Log);}
+        if self.kind==TreeKind::Oak{
+            for (i,(dx,dz)) in [(1,0),(-1,0),(0,1),(0,-1)].into_iter().enumerate(){
+                if (self.pattern>>(i+3))&1==0{continue;}
+                let y=top-2-(i as i32%2);
+                for d in 1..=self.radius-1{put(ivec3(x+dx*d,y+d/2,z+dz*d),Block::Log);}
+            }
+        }
+    }
+}
+fn make_chunk(key:ChunkKey,seed:u32)->Chunk {make_versioned_chunk(key,seed,8)}
 fn make_versioned_chunk(key:ChunkKey,seed:u32,generator:u32)->Chunk {
     let mut c=Chunk::empty();
     let (x0,z0)=(key.0*CHUNK,key.1*CHUNK);
@@ -163,7 +258,20 @@ fn make_versioned_chunk(key:ChunkKey,seed:u32,generator:u32)->Chunk {
         }
         for y in h+1..=SEA_LEVEL {c.set(ivec3(x,y,z),Block::Water);}
     }}
-    // Evaluate tree anchors beyond each edge so canopies match across chunks.
+    if generator>=8{
+        // Collect the entire canopy footprint before clipping to the owning chunk.
+        // Trunks take priority over foliage, independent of chunk loading order.
+        let trees=trees_in_rect(x0-5,z0-5,x0+CHUNK+5,z0+CHUNK+5,seed,generator);
+        for tree in trees{
+            tree.foliage(|p,b|{
+                if chunk_key(p.x,p.z)!=key||!World::inside(p){return;}
+                let current=c.get(p);
+                if current==Block::Air||(b==Block::Log&&current==Block::Leaves){c.set(p,b);}
+            });
+        }
+        return c;
+    }
+    // Preserve the original tree generator in existing saves.
     for gz in (z0-4).div_euclid(5)..=(z0+CHUNK+3).div_euclid(5) {
         for gx in (x0-4).div_euclid(5)..=(x0+CHUNK+3).div_euclid(5) {
             let (ax,az)=(gx*5,gz*5);
@@ -201,7 +309,7 @@ impl World {
         w
     }
     pub fn empty()->Self {
-        Self{seed:0,generator:6,chunks:HashMap::new(),edits:HashMap::new()}
+        Self{seed:0,generator:8,chunks:HashMap::new(),edits:HashMap::new()}
     }
     pub fn generate(seed:u32)->Self {
         let mut w=Self{seed,..Self::empty()};
@@ -294,6 +402,23 @@ pub fn raycast(w: &World, origin: Vec3, direction: Vec3, reach: f32) -> Option<H
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test] fn tree_anchors_are_partition_independent(){
+        let all=trees_in_rect(-32,-32,32,32,42,8);
+        let mut split=trees_in_rect(-32,-32,0,32,42,8);
+        split.extend(trees_in_rect(0,-32,32,32,42,8));
+        let mut a=all;let key=|t:&Tree|(t.x,t.z);
+        a.sort_unstable_by_key(key);split.sort_unstable_by_key(key);
+        assert_eq!(a,split);
+    }
+    #[test] fn tree_geometry_varies_and_stays_bounded(){
+        for kind in [TreeKind::Oak,TreeKind::Birch,TreeKind::Pine]{
+            let t=Tree{x:0,z:0,ground:33,height:10,radius:3,kind,pattern:23};
+            let mut blocks=Vec::new();t.foliage(|p,b|blocks.push((p,b)));
+            assert!(blocks.iter().any(|(p,b)|p.y==34&&*b==Block::Log));
+            assert!(blocks.iter().any(|(p,b)|p.y>43&&*b==Block::Leaves));
+            assert!(blocks.iter().all(|(p,_)|p.y>33&&p.y<HEIGHT&&p.x.abs()<=5&&p.z.abs()<=5));
+        }
+    }
     #[test] fn generation_is_repeatable() {
         assert_eq!(make_chunk((-2,3),42),make_chunk((-2,3),42));
         assert_ne!(make_chunk((-2,3),42),make_chunk((-2,3),43));
